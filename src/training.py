@@ -46,6 +46,10 @@ warnings.filterwarnings("ignore")
 OUTPUT_DIR = os.path.join("outputs", "training")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+# ── Konfigurasi direktori model final untuk deployment / Streamlit ───────────
+MODEL_DIR = "models"
+os.makedirs(MODEL_DIR, exist_ok=True)
+
 # ── Konfigurasi tampilan plot ─────────────────────────────────────────────────
 plt.rcParams.update({
     "figure.dpi":        130,
@@ -764,9 +768,17 @@ except Exception as e:
 sep("BAGIAN 9 — SIMPAN MODEL & METADATA PIPELINE")
 
 # ── 9.1 Simpan Model CatBoost ────────────────────────────────────────────────
+# Model disimpan dalam dua lokasi:
+# 1) outputs/training/catboost_model.cbm  -> arsip hasil training
+# 2) models/catboost_final.cbm            -> model final untuk app.py / Streamlit
 model_path = os.path.join(OUTPUT_DIR, "catboost_model.cbm")
+final_model_path = os.path.join(MODEL_DIR, "catboost_final.cbm")
+
 model.save_model(model_path)
-print(f"\n  [MODEL] Disimpan -> {model_path}")
+model.save_model(final_model_path)
+
+print(f"\n  [MODEL] Arsip training disimpan -> {model_path}")
+print(f"  [MODEL] Model final (.cbm) disimpan -> {final_model_path}")
 
 # ── 9.2 Simpan Metadata Pipeline ─────────────────────────────────────────────
 meta = {
@@ -792,10 +804,15 @@ meta = {
     "y_train": y_train,
 }
 meta_path = os.path.join(OUTPUT_DIR, "pipeline_meta.pkl")
+final_meta_path = os.path.join(MODEL_DIR, "model_metadata.pkl")
+
 joblib.dump(meta, meta_path)
-print(f"  [META] Disimpan -> {meta_path}")
-print(f"         (digunakan oleh evaluasi_validasi_model.py &")
-print(f"          pengujian_robustness_model.py)")
+joblib.dump(meta, final_meta_path)
+
+print(f"  [META] Arsip metadata disimpan -> {meta_path}")
+print(f"  [META] Metadata final untuk app.py disimpan -> {final_meta_path}")
+print(f"         (digunakan oleh evaluasi_validasi_model.py,")
+print(f"          pengujian_robustness_model.py, dan app.py)")
 
 # ── 9.3 Simpan Split Data ke CSV ─────────────────────────────────────────────
 split_info = pd.DataFrame({
@@ -835,8 +852,9 @@ print(f"""
   │  Best val F1     : {best_val_f1:.4f}                                    │
   │  Durasi training : {durasi:.1f} detik                                  │
   ├──────────────────────────────────────────────────────────────┤
-  │  Model tersimpan : outputs/training/catboost_model.cbm       │
-  │  Metadata        : outputs/training/pipeline_meta.pkl        │
+  │  Model arsip     : outputs/training/catboost_model.cbm       │
+  │  Model final     : models/catboost_final.cbm                 │
+  │  Metadata final  : models/model_metadata.pkl                 │
   ├──────────────────────────────────────────────────────────────┤
   │  Langkah selanjutnya:                                        │
   │  1. python evaluasi_validasi_model.py   (evaluasi performa)  │
