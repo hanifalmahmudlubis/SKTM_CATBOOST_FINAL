@@ -830,34 +830,237 @@ print(f"  [CSV] info_split_data.csv")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# RINGKASAN AKHIR
+# RINGKASAN AKHIR TERINTEGRASI
 # ══════════════════════════════════════════════════════════════════════════════
-sep("RINGKASAN AKHIR — training.py")
+sep("RINGKASAN AKHIR TERINTEGRASI — training.py")
 
-print(f"""
-  ┌──────────────────────────────────────────────────────────────┐
-  │               RINGKASAN PROSES TRAINING                      │
-  ├──────────────────────────────────────────────────────────────┤
-  │  Dataset         : {FILE_PATH:<42}│
-  │  Total data      : {n_total:<42}│
-  │  Kelas Layak (1) : {n_layak} data ({n_layak/n_total*100:.1f}%)                      │
-  │  Kelas TdkLayak  : {n_tidak} data ({n_tidak/n_total*100:.1f}%)                        │
-  │  Fitur bersih    : {len(feature_cols):<42}│
-  ├──────────────────────────────────────────────────────────────┤
-  │  Kolom dihapus   : {len(KONSTAN_COLS)} konstan + {len(LEAKAGE_COLS)} leakage = {len(KONSTAN_COLS)+len(LEAKAGE_COLS)} total        │
-  │  Train set       : {len(X_train):<42}│
-  │  Test set        : {len(X_test):<42}│
-  ├──────────────────────────────────────────────────────────────┤
-  │  Best iteration  : {best_iter:<42}│
-  │  Best val F1     : {best_val_f1:.4f}                                    │
-  │  Durasi training : {durasi:.1f} detik                                  │
-  ├──────────────────────────────────────────────────────────────┤
-  │  Model arsip     : outputs/training/catboost_model.cbm       │
-  │  Model final     : models/catboost_final.cbm                 │
-  │  Metadata final  : models/model_metadata.pkl                 │
-  ├──────────────────────────────────────────────────────────────┤
-  │  Langkah selanjutnya:                                        │
-  │  1. python evaluasi_validasi_model.py   (evaluasi performa)  │
-  │  2. python pengujian_robustness_model.py (uji robustness)    │
-  └──────────────────────────────────────────────────────────────┘
-""")
+
+def fmt4(v):
+    """Format angka metrik menjadi 4 desimal, aman jika nilai kosong."""
+    try:
+        if pd.isna(v):
+            return "-"
+        return f"{float(v):.4f}"
+    except Exception:
+        return "-"
+
+
+def baca_ringkasan_evaluasi():
+    """
+    Membaca ringkasan dari file nomor 2: evaluasi_validasi_model.py.
+
+    Catatan penting:
+    Fungsi ini TIDAK menjalankan evaluasi ulang.
+    Fungsi ini hanya membaca output CSV terakhir jika file nomor 2 sudah pernah dijalankan.
+    """
+    metrik_path = os.path.join("outputs", "evaluasi", "E_metrik_test_set.csv")
+    kfold_path  = os.path.join("outputs", "evaluasi", "E_kfold_agregat.csv")
+
+    hasil = {
+        "available": False,
+        "metrik_path": metrik_path,
+        "kfold_path": kfold_path,
+    }
+
+    if not os.path.exists(metrik_path):
+        return hasil
+
+    df_eval = pd.read_csv(metrik_path)
+    if df_eval.empty:
+        return hasil
+
+    row = df_eval.iloc[-1]
+    hasil.update({
+        "available": True,
+        "accuracy": row.get("accuracy"),
+        "f1_tidak": row.get("f1_tidak"),
+        "roc_auc": row.get("roc_auc"),
+        "precision_tidak": row.get("prec_tidak"),
+        "recall_tidak": row.get("rec_tidak"),
+        "TP": row.get("TP"),
+        "TN": row.get("TN"),
+        "FP": row.get("FP"),
+        "FN": row.get("FN"),
+    })
+
+    if os.path.exists(kfold_path):
+        df_kf = pd.read_csv(kfold_path)
+
+        def ambil_kfold(nama_metrik):
+            data = df_kf[df_kf["metrik"] == nama_metrik]
+            if data.empty:
+                return None, None
+            r = data.iloc[0]
+            return r.get("mean"), r.get("std")
+
+        hasil["kfold_accuracy_mean"], hasil["kfold_accuracy_std"] = ambil_kfold("Accuracy")
+        hasil["kfold_f1_tidak_mean"], hasil["kfold_f1_tidak_std"] = ambil_kfold("F1 Tidak Layak")
+        hasil["kfold_roc_auc_mean"], hasil["kfold_roc_auc_std"] = ambil_kfold("ROC-AUC")
+
+    return hasil
+
+
+def baca_ringkasan_robustness():
+    """
+    Membaca ringkasan dari file nomor 3: pengujian_robustness_model.py.
+
+    Catatan penting:
+    Fungsi ini TIDAK menjalankan robustness test ulang.
+    Fungsi ini hanya membaca output CSV terakhir jika file nomor 3 sudah pernah dijalankan.
+    """
+    checkpoint_path = os.path.join("outputs", "robustness", "R7_checkpoint_summary.csv")
+
+    hasil = {
+        "available": False,
+        "checkpoint_path": checkpoint_path,
+    }
+
+    if not os.path.exists(checkpoint_path):
+        return hasil
+
+    df_ck = pd.read_csv(checkpoint_path)
+    if df_ck.empty:
+        return hasil
+
+    first = df_ck.iloc[0]
+    last  = df_ck.iloc[-1]
+
+    hasil.update({
+        "available": True,
+        "checkpoint": last.get("checkpoint"),
+        "n_random_state": last.get("n_random_state"),
+        "accuracy_mean": last.get("accuracy_mean"),
+        "accuracy_std": last.get("accuracy_std"),
+        "f1_tidak_mean": last.get("f1_tidak_mean"),
+        "f1_tidak_std": last.get("f1_tidak_std"),
+        "roc_auc_mean": last.get("roc_auc_mean"),
+        "roc_auc_std": last.get("roc_auc_std"),
+        "gap_accuracy_mean": last.get("gap_accuracy_mean"),
+        "gap_f1_tidak_mean": last.get("gap_f1_tidak_mean"),
+        "gap_roc_auc_mean": last.get("gap_roc_auc_mean"),
+        "stability_status": last.get("stability_status"),
+        "robustness_status": last.get("robustness_status"),
+        "std_accuracy_trend": "MENURUN / STABIL" if last.get("accuracy_std", 999) <= first.get("accuracy_std", -1) else "NAIK",
+        "std_f1_tidak_trend": "MENURUN / STABIL" if last.get("f1_tidak_std", 999) <= first.get("f1_tidak_std", -1) else "NAIK",
+        "std_roc_auc_trend": "MENURUN / STABIL" if last.get("roc_auc_std", 999) <= first.get("roc_auc_std", -1) else "NAIK",
+    })
+
+    return hasil
+
+
+ringkasan_evaluasi = baca_ringkasan_evaluasi()
+ringkasan_robustness = baca_ringkasan_robustness()
+
+# Simpan ringkasan eksternal ke metadata final jika tersedia.
+# Ini tidak mengubah model, hanya menambah catatan evaluasi/robustness terakhir.
+meta["ringkasan_evaluasi_file_2"] = ringkasan_evaluasi
+meta["ringkasan_robustness_file_3"] = ringkasan_robustness
+joblib.dump(meta, meta_path)
+joblib.dump(meta, final_meta_path)
+
+ringkasan_lines = []
+ringkasan_lines.append("RINGKASAN AKHIR TERINTEGRASI — training.py")
+ringkasan_lines.append("=" * 72)
+ringkasan_lines.append("")
+ringkasan_lines.append("A. RINGKASAN TRAINING FINAL")
+ringkasan_lines.append("-" * 72)
+ringkasan_lines.append(f"Dataset              : {FILE_PATH}")
+ringkasan_lines.append(f"Total data           : {n_total}")
+ringkasan_lines.append(f"Kelas Layak (1)      : {n_layak} data ({n_layak/n_total*100:.1f}%)")
+ringkasan_lines.append(f"Kelas Tidak Layak(0) : {n_tidak} data ({n_tidak/n_total*100:.1f}%)")
+ringkasan_lines.append(f"Fitur bersih         : {len(feature_cols)}")
+ringkasan_lines.append(f"Kolom dihapus        : {len(KONSTAN_COLS)} konstan + {len(LEAKAGE_COLS)} leakage")
+ringkasan_lines.append(f"Train set            : {len(X_train)} data")
+ringkasan_lines.append(f"Test set             : {len(X_test)} data")
+ringkasan_lines.append(f"Best iteration       : {best_iter}")
+ringkasan_lines.append(f"Best validation F1   : {best_val_f1:.4f}")
+ringkasan_lines.append(f"Durasi training      : {durasi:.1f} detik")
+ringkasan_lines.append(f"Model final          : {final_model_path}")
+ringkasan_lines.append(f"Metadata final       : {final_meta_path}")
+ringkasan_lines.append("")
+
+ringkasan_lines.append("B. RINGKASAN FILE NOMOR 2 — EVALUASI & VALIDASI MODEL")
+ringkasan_lines.append("-" * 72)
+if ringkasan_evaluasi["available"]:
+    ringkasan_lines.append(f"Accuracy test set    : {fmt4(ringkasan_evaluasi.get('accuracy'))}")
+    ringkasan_lines.append(f"F1 Tidak Layak       : {fmt4(ringkasan_evaluasi.get('f1_tidak'))}")
+    ringkasan_lines.append(f"ROC-AUC test set     : {fmt4(ringkasan_evaluasi.get('roc_auc'))}")
+    ringkasan_lines.append(f"Precision Tdk Layak  : {fmt4(ringkasan_evaluasi.get('precision_tidak'))}")
+    ringkasan_lines.append(f"Recall Tdk Layak     : {fmt4(ringkasan_evaluasi.get('recall_tidak'))}")
+    ringkasan_lines.append(
+        f"Confusion Matrix     : TP={ringkasan_evaluasi.get('TP')} | "
+        f"TN={ringkasan_evaluasi.get('TN')} | "
+        f"FP={ringkasan_evaluasi.get('FP')} | "
+        f"FN={ringkasan_evaluasi.get('FN')}"
+    )
+    if "kfold_accuracy_mean" in ringkasan_evaluasi:
+        ringkasan_lines.append(
+            f"K-Fold Accuracy      : {fmt4(ringkasan_evaluasi.get('kfold_accuracy_mean'))} ± "
+            f"{fmt4(ringkasan_evaluasi.get('kfold_accuracy_std'))}"
+        )
+        ringkasan_lines.append(
+            f"K-Fold F1 Tdk Layak  : {fmt4(ringkasan_evaluasi.get('kfold_f1_tidak_mean'))} ± "
+            f"{fmt4(ringkasan_evaluasi.get('kfold_f1_tidak_std'))}"
+        )
+        ringkasan_lines.append(
+            f"K-Fold ROC-AUC       : {fmt4(ringkasan_evaluasi.get('kfold_roc_auc_mean'))} ± "
+            f"{fmt4(ringkasan_evaluasi.get('kfold_roc_auc_std'))}"
+        )
+else:
+    ringkasan_lines.append("Output evaluasi belum ditemukan.")
+    ringkasan_lines.append("Jalankan dulu: python evaluasi_validasi_model.py")
+    ringkasan_lines.append(f"File yang dicari: {ringkasan_evaluasi['metrik_path']}")
+ringkasan_lines.append("")
+
+ringkasan_lines.append("C. RINGKASAN FILE NOMOR 3 — PENGUJIAN ROBUSTNESS MODEL")
+ringkasan_lines.append("-" * 72)
+if ringkasan_robustness["available"]:
+    ringkasan_lines.append(f"Checkpoint terbesar  : {ringkasan_robustness.get('checkpoint')}")
+    ringkasan_lines.append(f"Jumlah random state  : {ringkasan_robustness.get('n_random_state')}")
+    ringkasan_lines.append(
+        f"Mean Accuracy        : {fmt4(ringkasan_robustness.get('accuracy_mean'))} ± "
+        f"{fmt4(ringkasan_robustness.get('accuracy_std'))}"
+    )
+    ringkasan_lines.append(
+        f"Mean F1 Tdk Layak    : {fmt4(ringkasan_robustness.get('f1_tidak_mean'))} ± "
+        f"{fmt4(ringkasan_robustness.get('f1_tidak_std'))}"
+    )
+    ringkasan_lines.append(
+        f"Mean ROC-AUC         : {fmt4(ringkasan_robustness.get('roc_auc_mean'))} ± "
+        f"{fmt4(ringkasan_robustness.get('roc_auc_std'))}"
+    )
+    ringkasan_lines.append(f"Mean Gap Accuracy    : {fmt4(ringkasan_robustness.get('gap_accuracy_mean'))}")
+    ringkasan_lines.append(f"Mean Gap F1 Tdk      : {fmt4(ringkasan_robustness.get('gap_f1_tidak_mean'))}")
+    ringkasan_lines.append(f"Mean Gap ROC-AUC     : {fmt4(ringkasan_robustness.get('gap_roc_auc_mean'))}")
+    ringkasan_lines.append(f"Trend Std Accuracy   : {ringkasan_robustness.get('std_accuracy_trend')}")
+    ringkasan_lines.append(f"Trend Std F1 Tdk     : {ringkasan_robustness.get('std_f1_tidak_trend')}")
+    ringkasan_lines.append(f"Trend Std ROC-AUC    : {ringkasan_robustness.get('std_roc_auc_trend')}")
+    ringkasan_lines.append(f"Stability status     : {ringkasan_robustness.get('stability_status')}")
+    ringkasan_lines.append(f"Robustness status    : {ringkasan_robustness.get('robustness_status')}")
+else:
+    ringkasan_lines.append("Output robustness belum ditemukan.")
+    ringkasan_lines.append("Jalankan dulu: python pengujian_robustness_model.py")
+    ringkasan_lines.append(f"File yang dicari: {ringkasan_robustness['checkpoint_path']}")
+ringkasan_lines.append("")
+
+ringkasan_lines.append("D. KESIMPULAN ALUR")
+ringkasan_lines.append("-" * 72)
+ringkasan_lines.append("1. File nomor 1 tetap menghasilkan model final untuk deployment.")
+ringkasan_lines.append("2. File nomor 2 memberikan bukti performa model pada test set dan K-Fold.")
+ringkasan_lines.append("3. File nomor 3 memberikan bukti kestabilan, robustness, dan generalisasi.")
+ringkasan_lines.append("4. Model final untuk app.py tetap menggunakan models/catboost_final.cbm.")
+ringkasan_lines.append("")
+ringkasan_lines.append("Langkah selanjutnya:")
+ringkasan_lines.append("- python evaluasi_validasi_model.py")
+ringkasan_lines.append("- python pengujian_robustness_model.py")
+ringkasan_lines.append("- python training.py  # jalankan ulang jika ingin metadata memuat ringkasan terbaru")
+ringkasan_lines.append("- streamlit run app.py")
+
+print("\n" + "\n".join(ringkasan_lines))
+
+ringkasan_path = os.path.join(OUTPUT_DIR, "ringkasan_akhir_terintegrasi.txt")
+with open(ringkasan_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(ringkasan_lines))
+
+print(f"\n  [TXT] Ringkasan akhir terintegrasi disimpan -> {ringkasan_path}")
+print("\n  SELESAI — training.py")
