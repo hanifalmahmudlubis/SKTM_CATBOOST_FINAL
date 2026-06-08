@@ -15,7 +15,7 @@ Cakupan:
                - Korelasi fitur terhadap target
                - One-node Decision Tree leakage detection
                - Visualisasi leakage
-    BAGIAN 2 — Persiapan Dataset Bersih untuk Robustness Test
+    BAGIAN 2 — Persiapan Dataset Bersih + 4 Skor Komposit untuk Robustness Test
     BAGIAN 3 — Baseline Robustness: Train vs Test Gap
     BAGIAN 4 — Learning Curve
     BAGIAN 5 — Stability Test Multi-Random-State
@@ -40,6 +40,10 @@ Dataset:
 
 Output:
     outputs/robustness/
+
+Model final yang diuji:
+    CatBoost regularized dengan 16 fitur asli bersih + 4 skor komposit.
+    skor_kerentanan_total tidak digunakan agar tidak terjadi overlap bertingkat.
 
 Jalankan:
     python pengujian_robustness_model.py
@@ -92,14 +96,33 @@ LEAKAGE_COLS = [
     "mampu beli baju 2x setahun",
 ]
 
+# Empat skor komposit final yang mengikuti training.py terbaru.
+# Catatan: skor_kerentanan_total sengaja TIDAK dipakai agar tidak terjadi
+# overlap bertingkat antara skor total dan skor penyusunnya.
+SCORE_FEATURES = [
+    "skor_kondisi_hunian",
+    "skor_kemampuan_dasar",
+    "skor_aset_kendaraan",
+    "skor_pendidikan_pekerjaan",
+]
+
+FORBIDDEN_SCORE_FEATURES = [
+    "skor_kerentanan_total",
+    "skor_total",
+    "skor_kerentanan",
+]
+
 # Parameter model dibuat sama arahnya dengan training.py/evaluasi_validasi_model.py
 CB_PARAMS = {
-    "iterations": 500,
-    "learning_rate": 0.1,
-    "depth": 5,
+    "iterations": 700,
+    "learning_rate": 0.05,
+    "depth": 4,
     "auto_class_weights": "Balanced",
     "eval_metric": "F1",
-    "early_stopping_rounds": 50,
+    "early_stopping_rounds": 60,
+    "l2_leaf_reg": 8,
+    "random_strength": 2,
+    "rsm": 0.8,
     "verbose": False,
 }
 
@@ -179,6 +202,216 @@ def simpan_csv(df, nama_file):
     df.to_csv(path, index=False)
     print(f"  [CSV]  -> {path}")
     return path
+
+
+def normalisasi_teks(x):
+    """Rapikan nilai teks agar mapping skor dan target konsisten."""
+    if pd.isna(x):
+        return x
+    return str(x).strip().lower()
+
+
+def skor_nilai(value, mapping, default=0.0):
+    """Ambil skor dari mapping, aman untuk nilai string/numerik."""
+    if pd.isna(value):
+        return default
+
+    if value in mapping:
+        return mapping[value]
+
+    value_str = str(value).strip().lower()
+    return mapping.get(value_str, default)
+
+
+def normalisasi_skor(nilai, maksimum):
+    """Normalisasi skor mentah ke rentang 0–100."""
+    if maksimum <= 0:
+        return 0.0
+    return round((nilai / maksimum) * 100, 4)
+
+
+def skor_listrik(value):
+    """Skor konsumsi listrik. Semakin kecil daya, semakin rentan."""
+    try:
+        v = float(value)
+    except Exception:
+        return 0.0
+
+    if v <= 450:
+        return 2.0
+    if v <= 900:
+        return 1.0
+    return 0.0
+
+
+def skor_jumlah_kenderaan(value):
+    """Skor jumlah kendaraan. Semakin sedikit kendaraan, semakin rentan."""
+    try:
+        v = int(value)
+    except Exception:
+        return 0.0
+
+    if v <= 0:
+        return 2.0
+    if v == 1:
+        return 1.0
+    return 0.0
+
+
+def pastikan_tanpa_skor_total(dataframe, daftar_fitur=None):
+    """
+    Validasi keras agar skor_kerentanan_total atau skor total lain tidak ikut
+    masuk ke pipeline robustness final.
+    """
+    kandidat = list(dataframe.columns)
+    if daftar_fitur is not None:
+        kandidat += list(daftar_fitur)
+
+    ditemukan = []
+    for col in kandidat:
+        col_str = str(col).lower()
+        for forbidden in FORBIDDEN_SCORE_FEATURES:
+            if forbidden in col_str:
+                ditemukan.append(col)
+
+    if ditemukan:
+        raise RuntimeError(
+            "Ditemukan fitur skor total yang tidak boleh dipakai: "
+            + str(sorted(set(ditemukan)))
+        )
+
+
+def tambah_4_skor_komposit(df_input):
+    """
+    Membuat 4 skor komposit final:
+    1. skor_kondisi_hunian
+    2. skor_kemampuan_dasar
+    3. skor_aset_kendaraan
+    4. skor_pendidikan_pekerjaan
+
+    Tidak membuat skor_kerentanan_total.
+    """
+    df_skor = df_input.copy()
+
+    # Mapping skor kondisi hunian
+    map_tempat_tinggal = {
+        "menumpang": 3.0,
+        "menyewa": 2.0,
+        "milik sendiri": 0.0,
+    }
+    map_dinding = {
+        "kayu": 3.0,
+        "tembok kualitas rendah": 2.0,
+        "tembok kualitas baik": 0.0,
+    }
+    map_dinding_keseluruhan = {
+        "plester": 1.0,
+        "beton": 0.0,
+    }
+    map_lantai = {
+        "semen": 2.0,
+        "keramik": 0.0,
+    }
+    map_bahan_bakar = {
+        "kayu bakar": 2.0,
+        "gas 3 kg": 1.0,
+    }
+
+    # Mapping skor kemampuan dasar
+    map_tidak_iya = {
+        "tidak": 2.0,
+        "iya": 0.0,
+    }
+    map_frekuensi_makan = {
+        2: 2.0,
+        3: 0.0,
+        "2": 2.0,
+        "3": 0.0,
+    }
+
+    # Mapping skor aset kendaraan
+    map_punya_mobil = {
+        "tidak": 2.0,
+        "iya": 0.0,
+    }
+    map_punya_motor = {
+        "tidak": 1.0,
+        "iya": 0.0,
+    }
+    map_kegunaan_kenderaan = {
+        "tidak punya kenderaan": 2.0,
+        "untuk bekerja": 1.0,
+        "untuk mobilitas": 0.0,
+    }
+
+    # Mapping skor pendidikan dan pekerjaan
+    map_pendidikan = {
+        "sd": 3.0,
+        "smp": 2.0,
+        "sma": 1.0,
+        "smk": 1.0,
+        "d3": 0.0,
+        "s1": 0.0,
+    }
+    map_pekerjaan = {
+        "pemulung": 3.0,
+        "pekerja lepas": 3.0,
+        "buruh": 2.0,
+        "tukang": 2.0,
+        "pengemudi": 2.0,
+        "sektor agro": 2.0,
+        "pekerja jasa": 1.0,
+        "pedagang": 1.0,
+        "keamanan": 1.0,
+        "karyawan": 0.0,
+        "mandor": 0.0,
+    }
+
+    skor_kondisi_hunian = []
+    skor_kemampuan_dasar = []
+    skor_aset_kendaraan = []
+    skor_pendidikan_pekerjaan = []
+
+    for _, row in df_skor.iterrows():
+        # A. Skor kondisi hunian, maksimum 11
+        raw_hunian = 0.0
+        raw_hunian += skor_nilai(row.get("tempat tinggal"), map_tempat_tinggal)
+        raw_hunian += skor_nilai(row.get("dinding"), map_dinding)
+        raw_hunian += skor_nilai(row.get("dinding keseluruhan"), map_dinding_keseluruhan)
+        raw_hunian += skor_nilai(row.get("lantai"), map_lantai)
+        raw_hunian += skor_nilai(row.get("bahan bakar memasak sehari hari"), map_bahan_bakar)
+        skor_kondisi_hunian.append(normalisasi_skor(raw_hunian, 11.0))
+
+        # B. Skor kemampuan dasar, maksimum 10
+        raw_dasar = 0.0
+        raw_dasar += skor_nilai(row.get("mampu berobat"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("mampu menyekolahkan anak"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("mampu beli makan yang bergizi"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("frekuensi makan per hari"), map_frekuensi_makan)
+        raw_dasar += skor_listrik(row.get("konsumsi listrik"))
+        skor_kemampuan_dasar.append(normalisasi_skor(raw_dasar, 10.0))
+
+        # C. Skor aset kendaraan, maksimum 7
+        raw_kend = 0.0
+        raw_kend += skor_nilai(row.get("punya mobil"), map_punya_mobil)
+        raw_kend += skor_nilai(row.get("punya motor"), map_punya_motor)
+        raw_kend += skor_jumlah_kenderaan(row.get("jumlah kenderaan"))
+        raw_kend += skor_nilai(row.get("kegunaan kenderaan"), map_kegunaan_kenderaan)
+        skor_aset_kendaraan.append(normalisasi_skor(raw_kend, 7.0))
+
+        # D. Skor pendidikan dan pekerjaan, maksimum 6
+        raw_pendidikan_pekerjaan = 0.0
+        raw_pendidikan_pekerjaan += skor_nilai(row.get("pendidikan tertinggi"), map_pendidikan)
+        raw_pendidikan_pekerjaan += skor_nilai(row.get("pekerjaan"), map_pekerjaan)
+        skor_pendidikan_pekerjaan.append(normalisasi_skor(raw_pendidikan_pekerjaan, 6.0))
+
+    df_skor["skor_kondisi_hunian"] = skor_kondisi_hunian
+    df_skor["skor_kemampuan_dasar"] = skor_kemampuan_dasar
+    df_skor["skor_aset_kendaraan"] = skor_aset_kendaraan
+    df_skor["skor_pendidikan_pekerjaan"] = skor_pendidikan_pekerjaan
+
+    pastikan_tanpa_skor_total(df_skor)
+    return df_skor
 
 
 def safe_roc_auc(y_true, y_prob):
@@ -298,6 +531,7 @@ def korelasi_fitur_target(df_raw, y):
             "target_association": round(float(val), 4) if pd.notna(val) else np.nan,
             "ditandai_leakage_training": col in LEAKAGE_COLS,
             "ditandai_konstan_training": col in KONSTAN_COLS,
+            "is_score_feature": col in SCORE_FEATURES,
         })
 
     return pd.DataFrame(rows).sort_values("target_association", ascending=False)
@@ -368,6 +602,7 @@ def one_node_leakage_detection(df_raw, y, n_splits=5):
             "TP": TP,
             "ditandai_leakage_training": col in LEAKAGE_COLS,
             "ditandai_konstan_training": col in KONSTAN_COLS,
+            "is_score_feature": col in SCORE_FEATURES,
         })
 
     out = pd.DataFrame(rows).sort_values("one_node_acc_mean", ascending=False)
@@ -384,14 +619,28 @@ def one_node_leakage_detection(df_raw, y, n_splits=5):
 
 
 def siapkan_dataset_bersih(df_raw):
-    """Hapus kolom konstan dan leakage, lalu siapkan X, y, fitur kategorikal."""
+    """
+    Hapus kolom konstan dan leakage, lalu tambahkan 4 skor komposit.
+    Output final mengikuti training.py terbaru:
+        16 fitur asli bersih + 4 skor komposit.
+    """
     df = df_raw.copy()
+
+    # Normalisasi teks agar mapping skor stabil.
+    for col in df.select_dtypes(include=["object"]).columns:
+        df[col] = df[col].apply(normalisasi_teks)
+
     df.drop(columns=[c for c in KONSTAN_COLS if c in df.columns], inplace=True)
     df.drop(columns=[c for c in LEAKAGE_COLS if c in df.columns], inplace=True)
+
+    # Tambah 4 skor komposit setelah leakage dibuang.
+    df = tambah_4_skor_komposit(df)
 
     feature_cols = [c for c in df.columns if c != TARGET_COL]
     cat_features = [c for c in feature_cols if str(df[c].dtype) in ("object", "string", "str")]
     num_features = [c for c in feature_cols if c not in cat_features]
+
+    pastikan_tanpa_skor_total(df, feature_cols)
 
     X = df[feature_cols].copy()
     y = df[TARGET_COL].map(LABEL_MAP).copy()
@@ -639,7 +888,7 @@ def bagian_1_audit_leakage(df_raw, y_raw):
     df_corr = korelasi_fitur_target(df_raw, y_raw)
     print(df_corr[[
         "fitur", "dtype", "n_unique", "corr_type", "target_association",
-        "ditandai_leakage_training"
+        "ditandai_leakage_training", "is_score_feature"
     ]].head(15).to_string(index=False))
     simpan_csv(df_corr, "R1_korelasi_fitur_target.csv")
 
@@ -647,7 +896,7 @@ def bagian_1_audit_leakage(df_raw, y_raw):
     df_one = one_node_leakage_detection(df_raw, y_raw, n_splits=5)
     print(df_one[[
         "fitur", "one_node_acc_mean", "one_node_f1_tidak_mean", "one_node_auc_mean",
-        "indikasi", "ditandai_leakage_training"
+        "indikasi", "ditandai_leakage_training", "is_score_feature"
     ]].head(15).to_string(index=False))
     simpan_csv(df_one, "R2_one_node_leakage_detection.csv")
 
@@ -716,7 +965,9 @@ def bagian_1_audit_leakage(df_raw, y_raw):
         "─" * 34 + "\n\n"
         f"Total fitur diaudit : {df_raw.shape[1] - 1}\n"
         f"Kolom konstan       : {len(KONSTAN_COLS)}\n"
-        f"Kolom leakage hapus : {len(LEAKAGE_COLS)}\n\n"
+        f"Kolom leakage hapus : {len(LEAKAGE_COLS)}\n"
+        f"Skor komposit final : {len(SCORE_FEATURES)}\n"
+        f"Skor total          : tidak digunakan\n\n"
         "Fitur leakage yang dihapus:\n"
         + "\n".join([f"  - {c}" for c in LEAKAGE_COLS]) + "\n\n"
         "Prinsip:\n"
@@ -746,15 +997,16 @@ def bagian_1_audit_leakage(df_raw, y_raw):
 # ══════════════════════════════════════════════════════════════════════════════
 
 def bagian_2_persiapan_dataset_bersih(df_raw):
-    sep("BAGIAN 2 — PERSIAPAN DATASET BERSIH UNTUK ROBUSTNESS TEST")
+    sep("BAGIAN 2 — PERSIAPAN DATASET BERSIH + 4 SKOR KOMPOSIT UNTUK ROBUSTNESS TEST")
 
     df, X, y, feature_cols, cat_features, num_features = siapkan_dataset_bersih(df_raw)
 
     print(f"\n  Dataset awal             : {df_raw.shape[0]} baris × {df_raw.shape[1]} kolom")
     print(f"  Kolom konstan dihapus    : {KONSTAN_COLS}")
     print(f"  Kolom leakage dihapus    : {LEAKAGE_COLS}")
-    print(f"  Dataset bersih           : {df.shape[0]} baris × {df.shape[1]} kolom")
-    print(f"  Total fitur aktif        : {len(feature_cols)}")
+    print(f"  Dataset final            : {df.shape[0]} baris × {df.shape[1]} kolom")
+    print(f"  Total fitur aktif        : {len(feature_cols)} (16 fitur asli + 4 skor komposit)")
+    print(f"  Skor komposit            : {SCORE_FEATURES}")
     print(f"  Fitur kategorikal        : {len(cat_features)}")
     print(f"  Fitur numerik            : {len(num_features)}")
     print(f"  Distribusi target layak  : {(y == 1).sum()} data ({(y == 1).mean() * 100:.1f}%)")
@@ -762,9 +1014,15 @@ def bagian_2_persiapan_dataset_bersih(df_raw):
 
     pd.DataFrame({
         "feature": feature_cols,
-        "jenis": ["kategorikal" if c in cat_features else "numerik" for c in feature_cols],
+        "jenis": ["kategorikal" if c in cat_features else "numerik/skor" for c in feature_cols],
         "n_unique": [df[c].nunique(dropna=False) for c in feature_cols],
+        "is_score_feature": [c in SCORE_FEATURES for c in feature_cols],
     }).to_csv(os.path.join(OUTPUT_DIR, "R3_fitur_aktif_setelah_cleaning.csv"), index=False)
+
+    # Statistik 4 skor komposit untuk dicocokkan dengan training.py
+    df[SCORE_FEATURES].describe().round(4).to_csv(
+        os.path.join(OUTPUT_DIR, "R3_statistik_4_skor_komposit.csv")
+    )
 
     return df, X, y, feature_cols, cat_features, num_features
 
@@ -1182,11 +1440,16 @@ def main():
   Target           : {TARGET_COL}
   Output folder    : {OUTPUT_DIR}
   Checkpoint RS    : {CHECKPOINT_RS}
-  Model            : CatBoostClassifier depth={CB_PARAMS['depth']}, iterations={CB_PARAMS['iterations']}, lr={CB_PARAMS['learning_rate']}
+  Model            : CatBoostClassifier regularized + 16 fitur asli + 4 skor komposit\n  Parameter        : depth={CB_PARAMS['depth']}, iterations={CB_PARAMS['iterations']}, lr={CB_PARAMS['learning_rate']}, rsm={CB_PARAMS.get('rsm')}
 """)
 
     # Load dataset mentah untuk audit leakage
     df_raw = pd.read_excel(FILE_PATH)
+
+    # Normalisasi teks agar target dan mapping skor konsisten dengan training.py
+    for col in df_raw.select_dtypes(include=["object"]).columns:
+        df_raw[col] = df_raw[col].apply(normalisasi_teks)
+
     y_raw = df_raw[TARGET_COL].map(LABEL_MAP)
 
     if y_raw.isnull().any():
@@ -1195,7 +1458,11 @@ def main():
             f"Nilai unik target: {df_raw[TARGET_COL].unique().tolist()}"
         )
 
-    df_corr, df_one = bagian_1_audit_leakage(df_raw, y_raw)
+    # Audit leakage dilakukan pada data awal + 4 skor komposit.
+    # Ini membuat skor komposit juga ikut diaudit, bukan hanya fitur mentah.
+    df_raw_audit = tambah_4_skor_komposit(df_raw)
+
+    df_corr, df_one = bagian_1_audit_leakage(df_raw_audit, y_raw)
     df_clean, X, y, feature_cols, cat_features, num_features = bagian_2_persiapan_dataset_bersih(df_raw)
     df_gap, baseline_hasil = bagian_3_baseline_train_test_gap(X, y, cat_features)
     df_lc = bagian_4_learning_curve(X, y, cat_features)
@@ -1229,6 +1496,7 @@ def main():
     - outputs/robustness/R1_korelasi_fitur_target.csv
     - outputs/robustness/R2_one_node_leakage_detection.csv
     - outputs/robustness/R3_fitur_aktif_setelah_cleaning.csv
+    - outputs/robustness/R3_statistik_4_skor_komposit.csv
     - outputs/robustness/R4_baseline_train_test_gap.csv
     - outputs/robustness/R5_learning_curve.csv
     - outputs/robustness/R6_multi_random_state_individual.csv

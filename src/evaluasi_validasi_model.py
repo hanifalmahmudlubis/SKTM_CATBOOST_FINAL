@@ -1,7 +1,7 @@
 """
 evaluasi_validasi_model.py
 ==========================
-Evaluasi dan Validasi Model — CatBoostClassifier SKTM
+Evaluasi dan Validasi Model — CatBoostClassifier SKTM Final 16 Fitur + 4 Skor
 ======================================================
 
 Tujuan file:
@@ -9,7 +9,7 @@ Tujuan file:
     mengklasifikasikan kelayakan penerima SKTM.
 
 Cakupan:
-    BAGIAN 1 — Persiapan Data & Training Model Evaluasi
+    BAGIAN 1 — Persiapan Data, 4 Skor Komposit & Training Model Evaluasi
     BAGIAN 2 — Evaluasi Utama pada Test Set
                (Accuracy, Precision, Recall, F1, ROC-AUC,
                 Confusion Matrix, Classification Report)
@@ -19,13 +19,15 @@ Cakupan:
     BAGIAN 6 — Ringkasan Performa Model
 
 File ini TIDAK berisi:
-    - Audit data leakage
+    - Audit data leakage mendalam
     - Learning curve / overfitting analysis
     - Multi-random-state stability test
 
+    Catatan: audit leakage dan robustness tetap berada di pengujian_robustness_model.py.
+
 Catatan:
-    Dataset: 500 data, 16 fitur bersih, kelas layak=419 / tidak layak=81
-    Model  : CatBoostClassifier (depth=5, lr=0.1, iterations=500)
+    Dataset: 500 data, 16 fitur asli bersih + 4 skor komposit
+    Model  : CatBoostClassifier regularized (depth=4, lr=0.05, iterations=700)
     Output : outputs/evaluasi/ (PNG + CSV)
 
 Jalankan (dalam venv):
@@ -43,6 +45,7 @@ import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 from matplotlib.patches import FancyBboxPatch
 from sklearn.model_selection import train_test_split, StratifiedKFold
+from sklearn.dummy import DummyClassifier
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -70,17 +73,37 @@ FILE_PATH    = "DATA_PEMOHON_SKTM_BENERAN_RILL_CLEANING.xlsx"
 TARGET_COL   = "status kelayakan"
 KONSTAN_COLS = ["gaji untuk makan", "anggota keluarga penerima beasiswa"]
 LEAKAGE_COLS = ["gaji", "atap", "mampu beli baju 2x setahun"]
+
+# Empat skor komposit final.
+# Catatan: skor_kerentanan_total sengaja TIDAK digunakan agar tidak terjadi
+# overlap bertingkat antara skor total dan skor penyusunnya.
+SCORE_FEATURES = [
+    "skor_kondisi_hunian",
+    "skor_kemampuan_dasar",
+    "skor_aset_kendaraan",
+    "skor_pendidikan_pekerjaan",
+]
+
+FORBIDDEN_SCORE_FEATURES = [
+    "skor_kerentanan_total",
+    "skor_total",
+    "skor_kerentanan",
+]
+
 LABEL_MAP    = {"layak": 1, "tidak layak": 0}
 LABEL_NAMES  = ["Tidak Layak (0)", "Layak (1)"]
 
 # Parameter CatBoost — identik dengan training.py
 CB_PARAMS = {
-    "iterations":            500,
-    "learning_rate":         0.1,
-    "depth":                 5,
+    "iterations":            700,
+    "learning_rate":         0.05,
+    "depth":                 4,
     "auto_class_weights":    "Balanced",
     "eval_metric":           "F1",
-    "early_stopping_rounds": 50,
+    "early_stopping_rounds": 60,
+    "l2_leaf_reg":           8,
+    "random_strength":       2,
+    "rsm":                   0.8,
     "verbose":               False,
 }
 
@@ -144,6 +167,216 @@ def simpan_plot(fig, nama_file):
     return path
 
 
+def normalisasi_teks(x):
+    """Rapikan nilai teks agar mapping skor, target, dan CatBoost konsisten."""
+    if pd.isna(x):
+        return x
+    return str(x).strip().lower()
+
+
+def skor_nilai(value, mapping, default=0.0):
+    """Ambil skor dari mapping, aman untuk nilai string/numerik."""
+    if pd.isna(value):
+        return default
+
+    if value in mapping:
+        return mapping[value]
+
+    value_str = str(value).strip().lower()
+    return mapping.get(value_str, default)
+
+
+def normalisasi_skor(nilai, maksimum):
+    """Normalisasi skor mentah ke rentang 0–100."""
+    if maksimum <= 0:
+        return 0.0
+    return round((nilai / maksimum) * 100, 4)
+
+
+def skor_listrik(value):
+    """Skor konsumsi listrik. Semakin kecil daya, semakin rentan."""
+    try:
+        v = float(value)
+    except Exception:
+        return 0.0
+
+    if v <= 450:
+        return 2.0
+    if v <= 900:
+        return 1.0
+    return 0.0
+
+
+def skor_jumlah_kenderaan(value):
+    """Skor jumlah kendaraan. Semakin sedikit kendaraan, semakin rentan."""
+    try:
+        v = int(value)
+    except Exception:
+        return 0.0
+
+    if v <= 0:
+        return 2.0
+    if v == 1:
+        return 1.0
+    return 0.0
+
+
+def pastikan_tanpa_skor_total(dataframe, daftar_fitur=None):
+    """
+    Validasi keras agar skor_kerentanan_total atau skor total lain tidak ikut
+    masuk ke pipeline evaluasi final.
+    """
+    kandidat = list(dataframe.columns)
+    if daftar_fitur is not None:
+        kandidat += list(daftar_fitur)
+
+    ditemukan = []
+    for col in kandidat:
+        col_str = str(col).lower()
+        for forbidden in FORBIDDEN_SCORE_FEATURES:
+            if forbidden in col_str:
+                ditemukan.append(col)
+
+    if ditemukan:
+        raise RuntimeError(
+            "Ditemukan fitur skor total yang tidak boleh dipakai: "
+            + str(sorted(set(ditemukan)))
+        )
+
+
+def tambah_4_skor_komposit(df_input):
+    """
+    Membuat 4 skor komposit final:
+    1. skor_kondisi_hunian
+    2. skor_kemampuan_dasar
+    3. skor_aset_kendaraan
+    4. skor_pendidikan_pekerjaan
+
+    Tidak membuat skor_kerentanan_total.
+    """
+    df_skor = df_input.copy()
+
+    # Mapping skor kondisi hunian
+    map_tempat_tinggal = {
+        "menumpang": 3.0,
+        "menyewa": 2.0,
+        "milik sendiri": 0.0,
+    }
+    map_dinding = {
+        "kayu": 3.0,
+        "tembok kualitas rendah": 2.0,
+        "tembok kualitas baik": 0.0,
+    }
+    map_dinding_keseluruhan = {
+        "plester": 1.0,
+        "beton": 0.0,
+    }
+    map_lantai = {
+        "semen": 2.0,
+        "keramik": 0.0,
+    }
+    map_bahan_bakar = {
+        "kayu bakar": 2.0,
+        "gas 3 kg": 1.0,
+    }
+
+    # Mapping skor kemampuan dasar
+    map_tidak_iya = {
+        "tidak": 2.0,
+        "iya": 0.0,
+    }
+    map_frekuensi_makan = {
+        2: 2.0,
+        3: 0.0,
+        "2": 2.0,
+        "3": 0.0,
+    }
+
+    # Mapping skor aset kendaraan
+    map_punya_mobil = {
+        "tidak": 2.0,
+        "iya": 0.0,
+    }
+    map_punya_motor = {
+        "tidak": 1.0,
+        "iya": 0.0,
+    }
+    map_kegunaan_kenderaan = {
+        "tidak punya kenderaan": 2.0,
+        "untuk bekerja": 1.0,
+        "untuk mobilitas": 0.0,
+    }
+
+    # Mapping skor pendidikan dan pekerjaan
+    map_pendidikan = {
+        "sd": 3.0,
+        "smp": 2.0,
+        "sma": 1.0,
+        "smk": 1.0,
+        "d3": 0.0,
+        "s1": 0.0,
+    }
+    map_pekerjaan = {
+        "pemulung": 3.0,
+        "pekerja lepas": 3.0,
+        "buruh": 2.0,
+        "tukang": 2.0,
+        "pengemudi": 2.0,
+        "sektor agro": 2.0,
+        "pekerja jasa": 1.0,
+        "pedagang": 1.0,
+        "keamanan": 1.0,
+        "karyawan": 0.0,
+        "mandor": 0.0,
+    }
+
+    skor_kondisi_hunian = []
+    skor_kemampuan_dasar = []
+    skor_aset_kendaraan = []
+    skor_pendidikan_pekerjaan = []
+
+    for _, row in df_skor.iterrows():
+        # A. Skor kondisi hunian, maksimum 11
+        raw_hunian = 0.0
+        raw_hunian += skor_nilai(row.get("tempat tinggal"), map_tempat_tinggal)
+        raw_hunian += skor_nilai(row.get("dinding"), map_dinding)
+        raw_hunian += skor_nilai(row.get("dinding keseluruhan"), map_dinding_keseluruhan)
+        raw_hunian += skor_nilai(row.get("lantai"), map_lantai)
+        raw_hunian += skor_nilai(row.get("bahan bakar memasak sehari hari"), map_bahan_bakar)
+        skor_kondisi_hunian.append(normalisasi_skor(raw_hunian, 11.0))
+
+        # B. Skor kemampuan dasar, maksimum 10
+        raw_dasar = 0.0
+        raw_dasar += skor_nilai(row.get("mampu berobat"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("mampu menyekolahkan anak"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("mampu beli makan yang bergizi"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("frekuensi makan per hari"), map_frekuensi_makan)
+        raw_dasar += skor_listrik(row.get("konsumsi listrik"))
+        skor_kemampuan_dasar.append(normalisasi_skor(raw_dasar, 10.0))
+
+        # C. Skor aset kendaraan, maksimum 7
+        raw_kend = 0.0
+        raw_kend += skor_nilai(row.get("punya mobil"), map_punya_mobil)
+        raw_kend += skor_nilai(row.get("punya motor"), map_punya_motor)
+        raw_kend += skor_jumlah_kenderaan(row.get("jumlah kenderaan"))
+        raw_kend += skor_nilai(row.get("kegunaan kenderaan"), map_kegunaan_kenderaan)
+        skor_aset_kendaraan.append(normalisasi_skor(raw_kend, 7.0))
+
+        # D. Skor pendidikan dan pekerjaan, maksimum 6
+        raw_pendidikan_pekerjaan = 0.0
+        raw_pendidikan_pekerjaan += skor_nilai(row.get("pendidikan tertinggi"), map_pendidikan)
+        raw_pendidikan_pekerjaan += skor_nilai(row.get("pekerjaan"), map_pekerjaan)
+        skor_pendidikan_pekerjaan.append(normalisasi_skor(raw_pendidikan_pekerjaan, 6.0))
+
+    df_skor["skor_kondisi_hunian"] = skor_kondisi_hunian
+    df_skor["skor_kemampuan_dasar"] = skor_kemampuan_dasar
+    df_skor["skor_aset_kendaraan"] = skor_aset_kendaraan
+    df_skor["skor_pendidikan_pekerjaan"] = skor_pendidikan_pekerjaan
+
+    pastikan_tanpa_skor_total(df_skor)
+    return df_skor
+
+
 def hitung_semua_metrik(y_true, y_pred, y_prob):
     """
     Hitung seluruh metrik evaluasi klasifikasi biner.
@@ -173,9 +406,9 @@ sep("BAGIAN 1 — PERSIAPAN DATA & TRAINING MODEL EVALUASI")
 print("""
   Catatan:
     File ini melatih model CatBoost secara mandiri menggunakan
-    konfigurasi yang identik dengan training.py.
-    Seluruh proses pembersihan data (hapus konstan & leakage)
-    dijalankan di sini agar file dapat berdiri sendiri.
+    konfigurasi yang identik dengan training.py terbaru.
+    Seluruh proses pembersihan data, pembuatan 4 skor komposit,
+    training, dan evaluasi dijalankan di sini agar file dapat berdiri sendiri.
 """)
 
 # ── 1A: Load dataset ──────────────────────────────────────────────────────────
@@ -184,15 +417,31 @@ sub("1A — Load & Pembersihan Dataset")
 df = pd.read_excel(FILE_PATH)
 print(f"\n  Dataset awal     : {df.shape[0]} baris × {df.shape[1]} kolom")
 
+# Normalisasi nilai teks agar mapping skor dan target konsisten.
+for col in df.select_dtypes(include=["object"]).columns:
+    df[col] = df[col].apply(normalisasi_teks)
+print("  Normalisasi teks : strip + lowercase")
+
 # Hapus kolom nilai konstan
-df.drop(columns=KONSTAN_COLS, inplace=True)
+df.drop(columns=[c for c in KONSTAN_COLS if c in df.columns], inplace=True)
 print(f"  Hapus konstan    : {KONSTAN_COLS}")
 
 # Hapus kolom leakage (menyebabkan akurasi semu)
-df.drop(columns=LEAKAGE_COLS, inplace=True)
+df.drop(columns=[c for c in LEAKAGE_COLS if c in df.columns], inplace=True)
 print(f"  Hapus leakage    : {LEAKAGE_COLS}")
 
-print(f"  Dataset bersih   : {df.shape[0]} baris × {df.shape[1]} kolom")
+# Tambahkan 4 skor komposit final.
+df = tambah_4_skor_komposit(df)
+
+print(f"  Tambah skor      : {SCORE_FEATURES}")
+print(f"  Dataset final    : {df.shape[0]} baris × {df.shape[1]} kolom")
+pastikan_tanpa_skor_total(df)
+
+# Simpan statistik skor komposit.
+df[SCORE_FEATURES].describe().round(4).to_csv(
+    os.path.join(OUTPUT_DIR, "E_statistik_4_skor_komposit.csv")
+)
+print("  [CSV] E_statistik_4_skor_komposit.csv")
 
 # ── 1B: Identifikasi fitur & encode target ────────────────────────────────────
 sub("1B — Identifikasi Fitur & Encode Target")
@@ -212,6 +461,17 @@ print(f"\n  Distribusi target:")
 print(f"    Layak       (1) : {(y == 1).sum()} data  ({(y==1).mean()*100:.1f}%)")
 print(f"    Tidak Layak (0) : {(y == 0).sum()} data  ({(y==0).mean()*100:.1f}%)")
 print(f"    Rasio imbalance : {(y==1).sum()/(y==0).sum():.1f} : 1")
+
+# Simpan daftar fitur final agar pipeline mudah diaudit.
+pd.DataFrame({
+    "urutan": range(1, len(feature_cols) + 1),
+    "fitur": feature_cols,
+    "jenis": ["kategorikal" if c in cat_features else "numerik/skor" for c in feature_cols],
+    "is_score_feature": [c in SCORE_FEATURES for c in feature_cols],
+    "n_unique": [df[c].nunique(dropna=False) for c in feature_cols],
+}).to_csv(os.path.join(OUTPUT_DIR, "E_fitur_final_20_model.csv"), index=False)
+print("  [CSV] E_fitur_final_20_model.csv")
+
 
 # ── 1C: Stratified train-test split 80:20 ─────────────────────────────────────
 sub("1C — Stratified Train-Test Split (80:20)")
@@ -345,6 +605,53 @@ print(f"""
 """)
 
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BAGIAN 2B — PERBANDINGAN DENGAN BASELINE DUMMY CLASSIFIER
+# ══════════════════════════════════════════════════════════════════════════════
+sep("BAGIAN 2B — BASELINE DUMMY CLASSIFIER (MOST FREQUENT)")
+
+print("""
+  Tujuan:
+    Membandingkan model CatBoost dengan baseline paling sederhana.
+    DummyClassifier(strategy='most_frequent') selalu menebak kelas mayoritas.
+    Kalau CatBoost tidak jauh lebih baik dari dummy, berarti penelitian sedang
+    mengenakan jas lab pada tebakan malas. Untungnya kita cek, bukan berharap.
+""")
+
+dummy = DummyClassifier(strategy="most_frequent")
+dummy.fit(X_train, y_train)
+
+y_dummy = dummy.predict(X_test)
+if hasattr(dummy, "predict_proba"):
+    y_dummy_prob = dummy.predict_proba(X_test)[:, 1]
+else:
+    y_dummy_prob = np.full(len(y_test), y_train.mean())
+
+m_dummy = hitung_semua_metrik(y_test, y_dummy, y_dummy_prob)
+cm_dummy = confusion_matrix(y_test, y_dummy, labels=[0, 1])
+TN_D, FP_D = int(cm_dummy[0, 0]), int(cm_dummy[0, 1])
+FN_D, TP_D = int(cm_dummy[1, 0]), int(cm_dummy[1, 1])
+
+print(f"""
+  ┌──────────────────────────────────────────────────────────────┐
+  │              PERBANDINGAN MODEL vs DUMMY BASELINE             │
+  ├──────────────────────┬───────────────┬───────────────┬───────┤
+  │ Metrik               │ CatBoost      │ Dummy         │ Delta │
+  ├──────────────────────┼───────────────┼───────────────┼───────┤
+  │ Accuracy             │ {m['accuracy']:<13.4f} │ {m_dummy['accuracy']:<13.4f} │ {m['accuracy'] - m_dummy['accuracy']:+.4f} │
+  │ F1 Tidak Layak       │ {m['f1_tidak']:<13.4f} │ {m_dummy['f1_tidak']:<13.4f} │ {m['f1_tidak'] - m_dummy['f1_tidak']:+.4f} │
+  │ ROC-AUC              │ {m['roc_auc']:<13.4f} │ {m_dummy['roc_auc']:<13.4f} │ {m['roc_auc'] - m_dummy['roc_auc']:+.4f} │
+  └──────────────────────┴───────────────┴───────────────┴───────┘
+""")
+
+pd.DataFrame([
+    {"model": "CatBoost_16_fitur_4_skor", **m, "TP": TP, "TN": TN, "FP": FP, "FN": FN},
+    {"model": "Dummy_most_frequent", **m_dummy, "TP": TP_D, "TN": TN_D, "FP": FP_D, "FN": FN_D},
+]).to_csv(os.path.join(OUTPUT_DIR, "E_baseline_dummy_comparison.csv"), index=False)
+print("  [CSV] E_baseline_dummy_comparison.csv")
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # BAGIAN 3 — VISUALISASI METRIK EVALUASI
 # ══════════════════════════════════════════════════════════════════════════════
@@ -437,8 +744,9 @@ ax4.set_xlim(0, 1); ax4.set_ylim(0, 1.05)
 
 # ── Plot 5: Precision-Recall Curve ───────────────────────────────────────────
 ax5 = fig_eval.add_subplot(gs_eval[1, 1])
-prec_c, rec_c, _ = precision_recall_curve(y_test, y_pred_prob, pos_label=0)
-ap_score          = average_precision_score(y_test, 1 - y_pred_prob)
+prob_tidak = 1 - y_pred_prob
+prec_c, rec_c, _ = precision_recall_curve(y_test, prob_tidak, pos_label=0)
+ap_score          = average_precision_score(y_test, prob_tidak, pos_label=0)
 baseline          = (y_test == 0).sum() / len(y_test)
 ax5.plot(rec_c, prec_c, color=C["merah"], lw=2.5,
          label=f"CatBoost (AP = {ap_score:.4f})")
@@ -516,7 +824,7 @@ warna_box  = C["hijau"] if all(
 ringkasan = (
     "RINGKASAN EVALUASI\n" + "─" * 28 + "\n\n"
     f"Dataset SKTM (n=500)\n"
-    f"Fitur bersih : 16\n"
+    f"Fitur final  : {len(feature_cols)}\n"
     f"Test Set     : 100 data\n\n"
     f"Accuracy    : {m['accuracy']:.4f}  [{status_acc}]\n"
     f"F1 Tdk Layak: {m['f1_tidak']:.4f}  [{status_f1}]\n"
@@ -537,7 +845,7 @@ ax9.text(0.04, 0.97, ringkasan,
 
 fig_eval.suptitle(
     "Evaluasi Model CatBoost — Prediksi Kelayakan SKTM\n"
-    f"Dataset: 500 data | 16 Fitur Bersih | CatBoost depth=5 | RS={RANDOM_STATE}",
+    f"Dataset: 500 data | {len(feature_cols)} Fitur Final (16 Asli + 4 Skor) | CatBoost depth={CB_PARAMS['depth']} | RS={RANDOM_STATE}",
     fontsize=13, fontweight="bold", y=1.01,
 )
 fig_eval.tight_layout()
@@ -833,7 +1141,7 @@ semua_lulus = lulus_acc and lulus_f1 and lulus_auc
 
 print(f"""
   ╔════════════════════════════════════════════════════════════════╗
-  ║        RINGKASAN EVALUASI & VALIDASI — CatBoost SKTM          ║
+  ║  RINGKASAN EVALUASI — CatBoost 16 Fitur + 4 Skor Komposit     ║
   ╠══════════════════════════════════════════════════════════════╣
   ║  A. EVALUASI TEST SET (Single Split RS={RANDOM_STATE})              ║
   ║  ─────────────────────────────────────────────────────────  ║
@@ -857,6 +1165,15 @@ print(f"""
   ╚════════════════════════════════════════════════════════════════╝
 """)
 
+print(f"""
+  MODEL FINAL YANG DIEVALUASI:
+    - 16 fitur asli bersih
+    - 4 skor komposit: {SCORE_FEATURES}
+    - skor_kerentanan_total: TIDAK digunakan
+    - fitur leakage dibuang: {LEAKAGE_COLS}
+    - dummy baseline disimpan pada E_baseline_dummy_comparison.csv
+""")
+
 # ── Simpan semua CSV ──────────────────────────────────────────────────────────
 sub("Simpan Output CSV")
 
@@ -864,6 +1181,11 @@ sub("Simpan Output CSV")
 pd.DataFrame([{
     "split":       "test_set",
     "random_state": RANDOM_STATE,
+    "model_variant": "CatBoost Regularized + 16 Fitur Asli + 4 Skor Komposit",
+    "n_features": len(feature_cols),
+    "n_score_features": len(SCORE_FEATURES),
+    "score_features": ", ".join(SCORE_FEATURES),
+    "removed_leakage_cols": ", ".join(LEAKAGE_COLS),
     **m,
     "TP": TP, "TN": TN, "FP": FP, "FN": FN,
     "best_iteration": best_iter,
@@ -902,8 +1224,8 @@ sep("SELESAI — evaluasi_validasi_model.py")
 print(f"""
   File    : evaluasi_validasi_model.py
   Dataset : {FILE_PATH}
-  Model   : CatBoostClassifier  depth={CB_PARAMS['depth']}
-            iterations={CB_PARAMS['iterations']}  lr={CB_PARAMS['learning_rate']}
+  Model   : CatBoostClassifier regularized + 16 fitur asli + 4 skor
+            depth={CB_PARAMS['depth']} iterations={CB_PARAMS['iterations']} lr={CB_PARAMS['learning_rate']} rsm={CB_PARAMS.get('rsm')}
 
   Output plots  :
     outputs/evaluasi/E1_evaluasi_utama.png
@@ -913,6 +1235,9 @@ print(f"""
     outputs/evaluasi/E_metrik_test_set.csv
     outputs/evaluasi/E_kfold_per_fold.csv
     outputs/evaluasi/E_kfold_agregat.csv
+    outputs/evaluasi/E_baseline_dummy_comparison.csv
+    outputs/evaluasi/E_fitur_final_20_model.csv
+    outputs/evaluasi/E_statistik_4_skor_komposit.csv
 
   Alur penelitian:
     [1] training.py               → Pelatihan model

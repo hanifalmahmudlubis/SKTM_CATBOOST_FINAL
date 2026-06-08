@@ -2,7 +2,7 @@
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║                              training.py                                     ║
 ║  Implementasi Algoritma CatBoost untuk Rekomendasi Kelayakan SKTM           ║
-║  Bagian 1 dari 3: Pelatihan Model                                            ║
+║  Bagian 1 dari 3: Pelatihan Model Final 16 Fitur + 4 Skor Komposit           ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║  Penelitian : Implementasi Algoritma Categorical Boosting (CatBoost)        ║
 ║               untuk Rekomendasi Kelayakan Penerbitan SKTM                   ║
@@ -14,6 +14,7 @@
 ║  BAGIAN 2 — Load Dataset                                                    ║
 ║  BAGIAN 3 — Eksplorasi & Validasi Awal Dataset                              ║
 ║  BAGIAN 4 — Cleaning: Hapus Kolom Konstan & Fitur Leakage                  ║
+║  BAGIAN 4B— Feature Engineering: 4 Skor Komposit                            ║
 ║  BAGIAN 5 — Klasifikasi & Analisis Data Lengkap                             ║
 ║  BAGIAN 6 — Persiapan Fitur & Pembagian Data                               ║
 ║  BAGIAN 7 — Pembuatan CatBoost Pool                                         ║
@@ -95,19 +96,38 @@ LEAKAGE_COLS = [
     "mampu beli baju 2x setahun",  # r = 0.852 (indirect leakage dari gaji)
 ]
 
+# Empat skor komposit final.
+# Catatan: skor_kerentanan_total sengaja TIDAK digunakan agar tidak terjadi
+# overlap bertingkat antara skor total dan skor penyusunnya.
+SCORE_FEATURES = [
+    "skor_kondisi_hunian",
+    "skor_kemampuan_dasar",
+    "skor_aset_kendaraan",
+    "skor_pendidikan_pekerjaan",
+]
+
+FORBIDDEN_SCORE_FEATURES = [
+    "skor_kerentanan_total",
+    "skor_total",
+    "skor_kerentanan",
+]
+
 # ── Konstanta model ───────────────────────────────────────────────────────────
 RANDOM_STATE = 42
 TEST_SIZE    = 0.20
 
 # Parameter CatBoostClassifier
 CB_PARAMS = {
-    "iterations":            500,
-    "learning_rate":         0.1,
-    "depth":                 5,
+    "iterations":            700,
+    "learning_rate":         0.05,
+    "depth":                 4,
     "auto_class_weights":    "Balanced",
     "eval_metric":           "F1",
-    "early_stopping_rounds": 50,
+    "early_stopping_rounds": 60,
     "random_seed":           RANDOM_STATE,
+    "l2_leaf_reg":           8,
+    "random_strength":       2,
+    "rsm":                   0.8,
     "verbose":               50,
 }
 
@@ -147,6 +167,216 @@ def pct_bar(ax, bars):
             )
 
 
+def normalisasi_teks(x):
+    """Rapikan nilai teks agar mapping skor konsisten."""
+    if pd.isna(x):
+        return x
+    return str(x).strip().lower()
+
+
+def skor_nilai(value, mapping, default=0.0):
+    """Ambil skor dari mapping, aman untuk nilai string/numerik."""
+    if pd.isna(value):
+        return default
+
+    if value in mapping:
+        return mapping[value]
+
+    value_str = str(value).strip().lower()
+    return mapping.get(value_str, default)
+
+
+def normalisasi_skor(nilai, maksimum):
+    """Ubah skor mentah menjadi rentang 0–100."""
+    if maksimum <= 0:
+        return 0.0
+    return round((nilai / maksimum) * 100, 4)
+
+
+def skor_listrik(value):
+    """Skor konsumsi listrik. Semakin kecil daya, semakin rentan."""
+    try:
+        v = float(value)
+    except Exception:
+        return 0.0
+
+    if v <= 450:
+        return 2.0
+    if v <= 900:
+        return 1.0
+    return 0.0
+
+
+def skor_jumlah_kenderaan(value):
+    """Skor jumlah kendaraan. Semakin sedikit kendaraan, semakin rentan."""
+    try:
+        v = int(value)
+    except Exception:
+        return 0.0
+
+    if v <= 0:
+        return 2.0
+    if v == 1:
+        return 1.0
+    return 0.0
+
+
+def pastikan_tanpa_skor_total(dataframe, daftar_fitur=None):
+    """
+    Validasi keras agar skor_kerentanan_total atau skor total lain tidak ikut
+    masuk ke pipeline final.
+    """
+    kandidat = list(dataframe.columns)
+    if daftar_fitur is not None:
+        kandidat += list(daftar_fitur)
+
+    ditemukan = []
+    for col in kandidat:
+        col_str = str(col).lower()
+        for forbidden in FORBIDDEN_SCORE_FEATURES:
+            if forbidden in col_str:
+                ditemukan.append(col)
+
+    if ditemukan:
+        raise RuntimeError(
+            "Ditemukan fitur skor total yang tidak boleh dipakai: "
+            + str(sorted(set(ditemukan)))
+        )
+
+
+def tambah_4_skor_komposit(df_input):
+    """
+    Membuat 4 skor komposit final:
+    1. skor_kondisi_hunian
+    2. skor_kemampuan_dasar
+    3. skor_aset_kendaraan
+    4. skor_pendidikan_pekerjaan
+
+    Tidak membuat skor_kerentanan_total.
+    """
+    df_skor = df_input.copy()
+
+    # Mapping skor kondisi hunian
+    map_tempat_tinggal = {
+        "menumpang": 3.0,
+        "menyewa": 2.0,
+        "milik sendiri": 0.0,
+    }
+    map_dinding = {
+        "kayu": 3.0,
+        "tembok kualitas rendah": 2.0,
+        "tembok kualitas baik": 0.0,
+    }
+    map_dinding_keseluruhan = {
+        "plester": 1.0,
+        "beton": 0.0,
+    }
+    map_lantai = {
+        "semen": 2.0,
+        "keramik": 0.0,
+    }
+    map_bahan_bakar = {
+        "kayu bakar": 2.0,
+        "gas 3 kg": 1.0,
+    }
+
+    # Mapping skor kemampuan dasar
+    map_tidak_iya = {
+        "tidak": 2.0,
+        "iya": 0.0,
+    }
+    map_frekuensi_makan = {
+        2: 2.0,
+        3: 0.0,
+        "2": 2.0,
+        "3": 0.0,
+    }
+
+    # Mapping skor aset kendaraan
+    map_punya_mobil = {
+        "tidak": 2.0,
+        "iya": 0.0,
+    }
+    map_punya_motor = {
+        "tidak": 1.0,
+        "iya": 0.0,
+    }
+    map_kegunaan_kenderaan = {
+        "tidak punya kenderaan": 2.0,
+        "untuk bekerja": 1.0,
+        "untuk mobilitas": 0.0,
+    }
+
+    # Mapping skor pendidikan dan pekerjaan
+    map_pendidikan = {
+        "sd": 3.0,
+        "smp": 2.0,
+        "sma": 1.0,
+        "smk": 1.0,
+        "d3": 0.0,
+        "s1": 0.0,
+    }
+    map_pekerjaan = {
+        "pemulung": 3.0,
+        "pekerja lepas": 3.0,
+        "buruh": 2.0,
+        "tukang": 2.0,
+        "pengemudi": 2.0,
+        "sektor agro": 2.0,
+        "pekerja jasa": 1.0,
+        "pedagang": 1.0,
+        "keamanan": 1.0,
+        "karyawan": 0.0,
+        "mandor": 0.0,
+    }
+
+    skor_kondisi_hunian = []
+    skor_kemampuan_dasar = []
+    skor_aset_kendaraan = []
+    skor_pendidikan_pekerjaan = []
+
+    for _, row in df_skor.iterrows():
+        # A. Skor kondisi hunian, maksimum 11
+        raw_hunian = 0.0
+        raw_hunian += skor_nilai(row.get("tempat tinggal"), map_tempat_tinggal)
+        raw_hunian += skor_nilai(row.get("dinding"), map_dinding)
+        raw_hunian += skor_nilai(row.get("dinding keseluruhan"), map_dinding_keseluruhan)
+        raw_hunian += skor_nilai(row.get("lantai"), map_lantai)
+        raw_hunian += skor_nilai(row.get("bahan bakar memasak sehari hari"), map_bahan_bakar)
+        skor_kondisi_hunian.append(normalisasi_skor(raw_hunian, 11.0))
+
+        # B. Skor kemampuan dasar, maksimum 10
+        raw_dasar = 0.0
+        raw_dasar += skor_nilai(row.get("mampu berobat"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("mampu menyekolahkan anak"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("mampu beli makan yang bergizi"), map_tidak_iya)
+        raw_dasar += skor_nilai(row.get("frekuensi makan per hari"), map_frekuensi_makan)
+        raw_dasar += skor_listrik(row.get("konsumsi listrik"))
+        skor_kemampuan_dasar.append(normalisasi_skor(raw_dasar, 10.0))
+
+        # C. Skor aset kendaraan, maksimum 7
+        raw_kend = 0.0
+        raw_kend += skor_nilai(row.get("punya mobil"), map_punya_mobil)
+        raw_kend += skor_nilai(row.get("punya motor"), map_punya_motor)
+        raw_kend += skor_jumlah_kenderaan(row.get("jumlah kenderaan"))
+        raw_kend += skor_nilai(row.get("kegunaan kenderaan"), map_kegunaan_kenderaan)
+        skor_aset_kendaraan.append(normalisasi_skor(raw_kend, 7.0))
+
+        # D. Skor pendidikan dan pekerjaan, maksimum 6
+        raw_pendidikan_pekerjaan = 0.0
+        raw_pendidikan_pekerjaan += skor_nilai(row.get("pendidikan tertinggi"), map_pendidikan)
+        raw_pendidikan_pekerjaan += skor_nilai(row.get("pekerjaan"), map_pekerjaan)
+        skor_pendidikan_pekerjaan.append(normalisasi_skor(raw_pendidikan_pekerjaan, 6.0))
+
+    df_skor["skor_kondisi_hunian"] = skor_kondisi_hunian
+    df_skor["skor_kemampuan_dasar"] = skor_kemampuan_dasar
+    df_skor["skor_aset_kendaraan"] = skor_aset_kendaraan
+    df_skor["skor_pendidikan_pekerjaan"] = skor_pendidikan_pekerjaan
+
+    pastikan_tanpa_skor_total(df_skor)
+    return df_skor
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # BAGIAN 2 — LOAD DATASET
 # ══════════════════════════════════════════════════════════════════════════════
@@ -156,10 +386,16 @@ print(f"\n  Membaca file: {FILE_PATH}")
 df = pd.read_excel(FILE_PATH)
 
 print(f"\n  ✔  File berhasil dibaca.")
+n_kolom_awal = df.shape[1]
 print(f"     Ukuran awal dataset : {df.shape[0]} baris × {df.shape[1]} kolom")
 print(f"\n  Daftar semua kolom ({df.shape[1]}):")
 for i, col in enumerate(df.columns, 1):
     print(f"    {i:>2}. {col:<45} | dtype: {str(df[col].dtype)}")
+
+# Normalisasi nilai teks agar konsisten untuk mapping skor dan CatBoost.
+for col in df.select_dtypes(include=["object"]).columns:
+    df[col] = df[col].apply(normalisasi_teks)
+print("\n  ✔  Nilai teks dinormalisasi: strip + lowercase.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -253,10 +489,64 @@ print(f"     Dataset bersih : {df.shape[0]} baris × {df.shape[1]} kolom")
 
 # ── 4.3 Ringkasan Setelah Cleaning ────────────────────────────────────────────
 sub("4.3 — Ringkasan Dataset Setelah Cleaning")
-print(f"\n  Kolom awal      : 22")
+print(f"\n  Kolom awal      : {n_kolom_awal}")
 print(f"  Dihapus konstan : {len(KONSTAN_COLS)}")
 print(f"  Dihapus leakage : {len(LEAKAGE_COLS)}")
 print(f"  Kolom akhir     : {df.shape[1]}  ({df.shape[1]-1} fitur + 1 target)")
+
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BAGIAN 4B — FEATURE ENGINEERING: 4 SKOR KOMPOSIT
+# ══════════════════════════════════════════════════════════════════════════════
+sep("BAGIAN 4B — FEATURE ENGINEERING: 4 SKOR KOMPOSIT")
+
+print("""
+  Model final menggunakan:
+  - 16 fitur asli bersih setelah kolom konstan dan leakage dihapus
+  - 4 skor komposit
+  - tanpa skor_kerentanan_total
+
+  Tujuan skor komposit:
+  - merepresentasikan informasi sosial-ekonomi yang tersebar
+  - mengurangi ketergantungan model pada sedikit fitur dominan
+  - tetap menjaga fitur domain penting seperti dinding dan tempat tinggal
+""")
+
+df = tambah_4_skor_komposit(df)
+
+sub("4B.1 — Ringkasan 4 Skor Komposit")
+for col in SCORE_FEATURES:
+    print(
+        f"  {col:<32} | "
+        f"min={df[col].min():>6.2f} | "
+        f"mean={df[col].mean():>6.2f} | "
+        f"max={df[col].max():>6.2f}"
+    )
+
+# Simpan statistik 4 skor
+df[SCORE_FEATURES].describe().round(4).to_csv(
+    os.path.join(OUTPUT_DIR, "statistik_4_skor_komposit.csv")
+)
+print(f"\n  [CSV] statistik_4_skor_komposit.csv")
+
+# Visualisasi distribusi 4 skor
+fig, axes = plt.subplots(2, 2, figsize=(14, 9))
+axes = axes.flatten()
+for ax, col in zip(axes, SCORE_FEATURES):
+    ax.hist(df[col], bins=15, color=WARNA["primer"], edgecolor="white", alpha=0.85)
+    ax.set_title(f"Distribusi {col}", fontweight="bold")
+    ax.set_xlabel("Skor 0–100")
+    ax.set_ylabel("Frekuensi")
+
+fig.suptitle("Distribusi 4 Skor Komposit — Tanpa Skor Total",
+             fontsize=13, fontweight="bold")
+fig.tight_layout()
+simpan(fig, "04B_distribusi_4_skor_komposit.png")
+
+print(f"\n  ✔  4 skor komposit ditambahkan.")
+print(f"     Dataset final sebelum split: {df.shape[0]} baris × {df.shape[1]} kolom")
+pastikan_tanpa_skor_total(df)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -411,9 +701,10 @@ info_text = (
     f"Metrik utama     :\n"
     f"  F1-score kelas\n"
     f"  tidak layak (0)\n\n"
-    f"Fitur aktif      : 16\n"
-    f"  - Kategorikal  : 13\n"
-    f"  - Numerik      : 3"
+    f"Fitur aktif      : {len(feature_cols)}\n"
+    f"  - Kategorikal  : {len(cat_features)}\n"
+    f"  - Numerik      : {len(num_features)}\n"
+    f"  - Skor komposit: {len(SCORE_FEATURES)}"
 )
 ax.text(0.05, 0.95, info_text,
         transform=ax.transAxes, fontsize=9.5,
@@ -429,7 +720,13 @@ simpan(fig, "01_distribusi_target.png")
 # ── 5.6 Visualisasi 2: Fitur Numerik per Kelas ───────────────────────────────
 sub("5.6 — Visualisasi Fitur Numerik per Kelas")
 
-fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+n_num_plot = len(num_features)
+n_cols_plot = 3
+n_rows_plot = int(np.ceil(n_num_plot / n_cols_plot))
+
+fig, axes = plt.subplots(n_rows_plot, n_cols_plot, figsize=(5 * n_cols_plot, 4.5 * n_rows_plot))
+axes = np.array(axes).reshape(-1)
+
 for ax, col in zip(axes, num_features):
     ax.hist(df_layak[col], bins=12, alpha=0.7, color=WARNA["layak"],
             edgecolor="white", label=f"Layak (n={n_layak})")
@@ -446,10 +743,14 @@ for ax, col in zip(axes, num_features):
     ax.set_title(f"Distribusi: {col.title()}", fontweight="bold")
     ax.legend(fontsize=7.5)
 
-fig.suptitle("Distribusi Fitur Numerik per Kelas Target",
+# Matikan axis kosong jika jumlah fitur numerik tidak pas dengan grid.
+for ax in axes[len(num_features):]:
+    ax.axis("off")
+
+fig.suptitle("Distribusi Fitur Numerik dan Skor Komposit per Kelas Target",
              fontsize=13, fontweight="bold")
 fig.tight_layout()
-simpan(fig, "02_fitur_numerik_per_kelas.png")
+simpan(fig, "02_fitur_numerik_dan_skor_per_kelas.png")
 
 # ── 5.7 Visualisasi 3–5: Fitur Kategorikal per Kelas ─────────────────────────
 sub("5.7 — Visualisasi Fitur Kategorikal per Kelas")
@@ -678,8 +979,11 @@ for param, val in CB_PARAMS.items():
     print(f"  {param:<28} : {str(val):<12}  # {desc}")
 
 print(f"\n  Alasan pemilihan parameter:")
-print(f"    depth=5          : Dikurangi dari 6 untuk mencegah overfitting")
+print(f"    depth=4          : Regularisasi struktur tree agar tidak terlalu bergantung pada fitur dominan")
 print(f"    Balanced weights : Kompensasi kelas minoritas (tidak layak=81)")
+print(f"    l2_leaf_reg=8    : Menambah regularisasi agar model lebih stabil")
+print(f"    random_strength  : Memberi variasi split agar fitur lain mendapat kesempatan")
+print(f"    rsm=0.8          : Tiap tree hanya memakai sebagian fitur, mengurangi dominasi fitur tertentu")
 print(f"    early_stopping   : Mencegah model overfit saat iterasi berlebih")
 print(f"    eval_metric F1   : F1 kelas minoritas sebagai penjaga kualitas")
 
@@ -785,6 +1089,11 @@ meta = {
     "feature_cols":   feature_cols,
     "cat_features":   cat_features,
     "num_features":   num_features,
+    "score_features": SCORE_FEATURES,
+    "removed_constant_cols": KONSTAN_COLS,
+    "removed_leakage_cols": LEAKAGE_COLS,
+    "forbidden_score_features": FORBIDDEN_SCORE_FEATURES,
+    "model_variant": "CatBoost Regularized + 16 Fitur Asli + 4 Skor Komposit Tanpa Skor Total",
     "label_map":      LABEL_MAP,
     "label_inv":      LABEL_INV,
     "target_col":     TARGET_COL,
@@ -814,7 +1123,17 @@ print(f"  [META] Metadata final untuk app.py disimpan -> {final_meta_path}")
 print(f"         (digunakan oleh evaluasi_validasi_model.py,")
 print(f"          pengujian_robustness_model.py, dan app.py)")
 
-# ── 9.3 Simpan Split Data ke CSV ─────────────────────────────────────────────
+# ── 9.3 Simpan Daftar Fitur Final ─────────────────────────────────────────────
+fitur_final_df = pd.DataFrame({
+    "urutan": range(1, len(feature_cols) + 1),
+    "fitur": feature_cols,
+    "tipe": ["kategorikal" if c in cat_features else "numerik/skor" for c in feature_cols],
+    "is_score_feature": [c in SCORE_FEATURES for c in feature_cols],
+})
+fitur_final_df.to_csv(os.path.join(OUTPUT_DIR, "fitur_final_20_model.csv"), index=False)
+print(f"  [CSV] fitur_final_20_model.csv")
+
+# ── 9.4 Simpan Split Data ke CSV ─────────────────────────────────────────────
 split_info = pd.DataFrame({
     "split":    ["Total", "Train", "Validasi Internal", "Test"],
     "n_data":   [n_total, len(X_train), len(X_val), len(X_test)],
@@ -968,7 +1287,9 @@ ringkasan_lines.append(f"Dataset              : {FILE_PATH}")
 ringkasan_lines.append(f"Total data           : {n_total}")
 ringkasan_lines.append(f"Kelas Layak (1)      : {n_layak} data ({n_layak/n_total*100:.1f}%)")
 ringkasan_lines.append(f"Kelas Tidak Layak(0) : {n_tidak} data ({n_tidak/n_total*100:.1f}%)")
-ringkasan_lines.append(f"Fitur bersih         : {len(feature_cols)}")
+ringkasan_lines.append(f"Fitur model final    : {len(feature_cols)} (16 fitur asli + 4 skor komposit)")
+ringkasan_lines.append(f"Skor komposit        : {', '.join(SCORE_FEATURES)}")
+ringkasan_lines.append("Skor total           : tidak digunakan")
 ringkasan_lines.append(f"Kolom dihapus        : {len(KONSTAN_COLS)} konstan + {len(LEAKAGE_COLS)} leakage")
 ringkasan_lines.append(f"Train set            : {len(X_train)} data")
 ringkasan_lines.append(f"Test set             : {len(X_test)} data")
@@ -1045,10 +1366,10 @@ ringkasan_lines.append("")
 
 ringkasan_lines.append("D. KESIMPULAN ALUR")
 ringkasan_lines.append("-" * 72)
-ringkasan_lines.append("1. File nomor 1 tetap menghasilkan model final untuk deployment.")
+ringkasan_lines.append("1. File nomor 1 menghasilkan model final 16 fitur asli + 4 skor komposit.")
 ringkasan_lines.append("2. File nomor 2 memberikan bukti performa model pada test set dan K-Fold.")
 ringkasan_lines.append("3. File nomor 3 memberikan bukti kestabilan, robustness, dan generalisasi.")
-ringkasan_lines.append("4. Model final untuk app.py tetap menggunakan models/catboost_final.cbm.")
+ringkasan_lines.append("4. Model final untuk app.py tetap menggunakan models/catboost_final.cbm dan metadata 20 fitur final.")
 ringkasan_lines.append("")
 ringkasan_lines.append("Langkah selanjutnya:")
 ringkasan_lines.append("- python evaluasi_validasi_model.py")
@@ -1063,4 +1384,4 @@ with open(ringkasan_path, "w", encoding="utf-8") as f:
     f.write("\n".join(ringkasan_lines))
 
 print(f"\n  [TXT] Ringkasan akhir terintegrasi disimpan -> {ringkasan_path}")
-print("\n  SELESAI — training.py")
+print("\n  SELESAI — training.py final 16 fitur + 4 skor komposit")
