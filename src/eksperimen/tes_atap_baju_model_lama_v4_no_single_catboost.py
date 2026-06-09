@@ -1,6 +1,6 @@
 """
 ╔══════════════════════════════════════════════════════════════════════════════╗
-║          tes_atap_baju_model_lama_v2_fixed.py                                         ║
+║          tes_atap_baju_model_lama_v4_no_single_catboost.py                                         ║
 ║  Tes Ulang Kandidat Variabel: atap dan mampu beli baju 2x setahun            ║
 ║  terhadap Pipeline Model Lama: 16 Fitur Bersih + 4 Skor Komposit             ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
@@ -25,13 +25,13 @@
 ║       - permutation importance                                               ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║  Jalankan dari root project:                                                 ║
-║      python src/tes_atap_baju_model_lama_v2_fixed.py                                  ║
+║      python src/tes_atap_baju_model_lama_v4_no_single_catboost.py                                  ║
 ║                                                                            ║
 ║  Output:                                                                     ║
 ║      outputs/tes_atap_baju_model_lama/                                       ║
 ║                                                                            ║
 ║  Catatan penting:                                                            ║
-║  - Script ini TIDAK menimpa model final.                                     ║
+║  - Script ini TIDAK menimpa model final. Versi v4 meng-encode kategori secara manual dan single-feature audit tidak memakai CatBoost agar tidak error fitur konstan.                                     ║
 ║  - Script ini hanya untuk eksperimen/audit.                                  ║
 ║  - Kalau hasil PLUS_ATAP bagus dan aman, baru buat/update training final.    ║
 ║  - Gaji tetap tidak diuji sebagai fitur final karena risiko leakage tinggi.  ║
@@ -269,26 +269,37 @@ def normalisasi_teks(x: Any) -> Any:
     return str(x).strip().lower()
 
 
-def get_cat_features(df: pd.DataFrame, feature_cols: List[str]) -> List[int]:
+def get_cat_features(df: pd.DataFrame, feature_cols: List[str]) -> List[str]:
     """
-    Mengembalikan INDEX kolom kategorikal, bukan nama kolom.
-
-    Kenapa pakai index?
-    Pada beberapa versi CatBoost, cat_features berbentuk nama kolom kadang tidak
-    terbaca saat Pool dibuat dari subset DataFrame tertentu. Akibatnya kolom teks
-    seperti "seng kualitas rendah" dianggap numerik dan meledak seperti petasan
-    metodologi. Dengan index, CatBoost lebih konsisten mengenali fitur kategorikal.
+    Versi paling aman: kita tidak mengandalkan cat_features CatBoost.
+    Semua kolom kategorikal akan di-encode manual menjadi angka sebelum masuk model.
+    Ini menghindari error:
+        Cannot convert 'seng kualitas rendah' to float
     """
-    cats = []
-    for i, col in enumerate(feature_cols):
-        if col not in df.columns:
-            continue
+    return []
 
-        dtype_str = str(df[col].dtype)
+
+def encode_model_dataframe(X: pd.DataFrame) -> pd.DataFrame:
+    """
+    Encode fitur untuk CatBoost secara eksplisit.
+    - Kolom teks/kategorikal -> category codes.
+    - Kolom numerik -> numeric.
+    - Missing -> -999.
+
+    Catatan:
+    Ini dipakai hanya untuk training/audit model, bukan mengubah file dataset asli.
+    """
+    X_enc = X.copy()
+
+    for col in X_enc.columns:
+        dtype_str = str(X_enc[col].dtype)
+
         if dtype_str in ("object", "string", "category"):
-            cats.append(i)
+            X_enc[col] = X_enc[col].astype(str).fillna("__missing__").astype("category").cat.codes
+        else:
+            X_enc[col] = pd.to_numeric(X_enc[col], errors="coerce").fillna(-999)
 
-    return cats
+    return X_enc
 
 
 def encode_series_for_audit(s: pd.Series) -> pd.Series:
@@ -710,9 +721,27 @@ def one_node_and_corr_audit(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def train_single_feature(df: pd.DataFrame, feature: str) -> Dict[str, Any]:
+    """
+    Single-feature audit versi aman tanpa CatBoost.
+
+    Kenapa tidak CatBoost?
+    Untuk fitur kandidat seperti "atap" dan "mampu beli baju 2x setahun",
+    nilai kategorinya sangat sedikit. Pada split tertentu CatBoost bisa menganggap
+    fitur tunggal tersebut constant/ignored dan berhenti dengan error:
+        All features are either constant or ignored.
+
+    Untuk audit leakage, yang kita butuhkan adalah:
+    "Kalau hanya melihat 1 fitur ini, seberapa kuat ia menebak target?"
+
+    Maka cara yang lebih stabil:
+    - Split train/test stratified.
+    - Di train, cari kelas mayoritas untuk setiap kategori fitur.
+    - Di test, prediksi berdasarkan mayoritas kategori tersebut.
+    - Kalau kategori belum pernah muncul, pakai kelas mayoritas train.
+    - Probabilitas = rasio kelas Layak pada kategori tersebut.
+    """
     X = df[[feature]].copy()
     y = df["target"].copy()
-    cat_features = get_cat_features(df, [feature])
 
     X_train, X_test, y_train, y_test = train_test_split(
         X,
@@ -722,44 +751,56 @@ def train_single_feature(df: pd.DataFrame, feature: str) -> Dict[str, Any]:
         stratify=y,
     )
 
-    X_tr, X_val, y_tr, y_val = train_test_split(
-        X_train,
-        y_train,
-        test_size=VAL_SIZE_FROM_TRAIN,
-        random_state=RANDOM_STATE,
-        stratify=y_train,
-    )
+    train_temp = X_train.copy()
+    train_temp["target"] = y_train.values
 
-    params = CB_PARAMS.copy()
-    params["depth"] = 2
-    params["rsm"] = 1.0
-    params["verbose"] = False
+    global_majority = int(y_train.mode().iloc[0])
+    global_prob_layak = float(y_train.mean())
 
-    model = CatBoostClassifier(**params)
-    model.fit(
-        Pool(X_tr, y_tr, cat_features=cat_features),
-        eval_set=Pool(X_val, y_val, cat_features=cat_features),
-        plot=False,
-    )
+    mapping_pred = {}
+    mapping_prob = {}
 
-    train_pool = Pool(X_train, y_train, cat_features=cat_features)
-    test_pool = Pool(X_test, y_test, cat_features=cat_features)
+    for value, group in train_temp.groupby(feature, dropna=False):
+        target_counts = group["target"].value_counts()
+        mapping_pred[value] = int(target_counts.idxmax())
+        mapping_prob[value] = float(group["target"].mean())
 
-    y_train_pred = model.predict(train_pool)
-    y_train_prob = model.predict_proba(train_pool)[:, 1]
+    y_pred = []
+    y_prob = []
 
-    y_test_pred = model.predict(test_pool)
-    y_test_prob = model.predict_proba(test_pool)[:, 1]
+    for value in X_test[feature].values:
+        if value in mapping_pred:
+            y_pred.append(mapping_pred[value])
+            y_prob.append(mapping_prob[value])
+        else:
+            y_pred.append(global_majority)
+            y_prob.append(global_prob_layak)
+
+    y_pred = np.array(y_pred)
+    y_prob = np.array(y_prob)
+
+    test_m = compute_metrics(y_test, y_pred, y_prob)
+
+    # Train metric juga dihitung untuk gap sederhana
+    y_train_pred = []
+    y_train_prob = []
+
+    for value in X_train[feature].values:
+        y_train_pred.append(mapping_pred.get(value, global_majority))
+        y_train_prob.append(mapping_prob.get(value, global_prob_layak))
+
+    y_train_pred = np.array(y_train_pred)
+    y_train_prob = np.array(y_train_prob)
 
     train_m = compute_metrics(y_train, y_train_pred, y_train_prob)
-    test_m = compute_metrics(y_test, y_test_pred, y_test_prob)
 
     return {
         "feature": feature,
         "train_metrics": train_m,
         "test_metrics": test_m,
         "gap_f1_tidak": abs(train_m["f1_tidak"] - test_m["f1_tidak"]),
-        "best_iteration": model.get_best_iteration(),
+        "best_iteration": -1,
+        "method": "category_majority_mapping",
     }
 
 
@@ -781,6 +822,7 @@ def single_feature_candidate_audit(df: pd.DataFrame) -> pd.DataFrame:
             "test_recall_tidak": m["recall_tidak"],
             "gap_f1_tidak": res["gap_f1_tidak"],
             "best_iteration": res["best_iteration"],
+            "method": res.get("method", "unknown"),
         }
 
         if row["test_accuracy"] >= 0.95:
@@ -812,9 +854,10 @@ def single_feature_candidate_audit(df: pd.DataFrame) -> pd.DataFrame:
 
 def train_variant(df: pd.DataFrame, variant: str, features: List[str], random_state: int = RANDOM_STATE) -> Dict[str, Any]:
     feature_cols = [c for c in features if c in df.columns]
-    cat_features = get_cat_features(df, feature_cols)
+    cat_features = []
 
     X = df[feature_cols].copy()
+    X = encode_model_dataframe(X)
     y = df["target"].copy()
 
     X_train, X_test, y_train, y_test = train_test_split(
@@ -995,9 +1038,10 @@ def holdout_comparison(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, Di
 
 def kfold_variant(df: pd.DataFrame, variant: str, features: List[str]) -> Dict[str, Any]:
     feature_cols = [c for c in features if c in df.columns]
-    cat_features = get_cat_features(df, feature_cols)
+    cat_features = []
 
     X = df[feature_cols].copy()
+    X = encode_model_dataframe(X)
     y = df["target"].copy()
 
     skf = StratifiedKFold(n_splits=N_SPLITS_KFOLD, shuffle=True, random_state=RANDOM_STATE)
@@ -1494,7 +1538,7 @@ def main():
 
     # Metadata ringkas
     meta = {
-        "script": "tes_atap_baju_model_lama_v2_fixed.py",
+        "script": "tes_atap_baju_model_lama_v4_no_single_catboost.py",
         "drop_duplicates": DROP_DUPLICATES,
         "candidate_features": CANDIDATE_FEATURES,
         "removed_features": REMOVED_FEATURES,
