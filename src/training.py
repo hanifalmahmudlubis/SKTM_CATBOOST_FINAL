@@ -26,7 +26,7 @@
 ║     Ini menghilangkan double reading.                                         ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║  Jalankan:                                                                    ║
-║      python training_final_4skor.py                                           ║
+║      python training_final_4skor_DATA_LAMA.py                                           ║
 ║                                                                            ║
 ║  Output:                                                                      ║
 ║      outputs/training/                                                        ║
@@ -78,7 +78,28 @@ os.makedirs(MODEL_DIR, exist_ok=True)
 # ─────────────────────────────────────────────────────────────────────────────
 # Dataset dan target
 # ─────────────────────────────────────────────────────────────────────────────
-FILE_PATH = "DATA_PEMOHON_SKTM_BENERAN_RILL_CLEANING.xlsx"
+# Dataset lama. Letakkan salah satu file ini di folder project.
+FILE_PATH_CANDIDATES = [
+    "DATA_PEMOHON_SKTM_BENERAN_RILL AWAL.xlsx",
+    "DATA_PEMOHON_SKTM_BENERAN_RILL_AWAL.xlsx",
+    "DATA_PEMOHON_SKTM_BENERAN_RILL AWAL.xls",
+    "DATA_PEMOHON_SKTM_BENERAN_RILL_AWAL.xls",
+    "DATA_PEMOHON_SKTM_BENERAN_RILL.xlsx",
+    "DATA_PEMOHON_SKTM_BENERAN_RILL.xls",
+]
+
+FILE_PATH = None
+for _candidate in FILE_PATH_CANDIDATES:
+    if os.path.exists(_candidate):
+        FILE_PATH = _candidate
+        break
+
+if FILE_PATH is None:
+    raise FileNotFoundError(
+        "Dataset lama tidak ditemukan. Letakkan salah satu file berikut di folder project:\n"
+        + "\n".join(FILE_PATH_CANDIDATES)
+    )
+
 TARGET_COL = "status kelayakan"
 
 LABEL_MAP = {
@@ -242,6 +263,94 @@ def normalisasi_teks(x: Any) -> Any:
     if pd.isna(x):
         return x
     return str(x).strip().lower()
+
+
+def klasifikasi_pekerjaan_lama(value: Any) -> str:
+    """
+    Klasifikasi pekerjaan bebas pada DATA LAMA ke kategori pekerjaan final:
+    buruh, karyawan, keamanan, mandor, pedagang, pekerja jasa, pekerja lepas,
+    pemulung, pengemudi, sektor agro, tukang.
+    """
+    if pd.isna(value):
+        return "pekerja lepas"
+
+    s = str(value).strip().lower()
+    s = " ".join(s.replace("-", " ").replace("_", " ").split())
+
+    kategori_final = {
+        "buruh", "karyawan", "keamanan", "mandor", "pedagang", "pekerja jasa",
+        "pekerja lepas", "pemulung", "pengemudi", "sektor agro", "tukang"
+    }
+    if s in kategori_final:
+        return s
+
+    if any(k in s for k in ["pemulung", "barang bekas", "botot", "rongsok", "rosok"]):
+        return "pemulung"
+
+    if any(k in s for k in ["supir", "sopir", "driver", "ojek", "gojek", "grab", "angkot", "becak", "kurir", "delivery", "pengantar", "pengemudi"]):
+        return "pengemudi"
+
+    if any(k in s for k in ["petani", "pekebun", "kebun", "buruh tani", "nelayan", "ternak", "peternak", "sawah", "ladang", "perkebunan", "pertanian", "perikanan", "agro"]):
+        return "sektor agro"
+
+    if any(k in s for k in ["tukang", "kuli bangunan", "bangunan", "kenek", "cat", "las", "bengkel", "montir", "service", "servis", "jahit", "penjahit", "pangkas", "barber", "salon", "cuci", "laundry"]):
+        return "tukang"
+
+    if any(k in s for k in ["satpam", "security", "penjaga malam", "hansip", "keamanan", "linmas"]):
+        return "keamanan"
+
+    if any(k in s for k in ["mandor", "kepala tukang", "pengawas lapangan", "koordinator lapangan"]):
+        return "mandor"
+
+    if any(k in s for k in ["pedagang", "dagang", "jualan", "jual", "warung", "kedai", "kios", "umkm", "bakso", "mie", "nasi", "gorengan", "sayur", "ikan", "sembako", "online shop", "olshop"]):
+        return "pedagang"
+
+    if any(k in s for k in ["karyawan", "pegawai", "staf", "staff", "operator", "admin", "administrasi", "honorer", "guru", "kasir", "pramuniaga", "pabrik", "kantor", "cleaning service", "office boy"]):
+        return "karyawan"
+
+    if any(k in s for k in ["buruh", "pekerja harian", "harian", "bhl", "tenaga kerja", "angkat barang", "bongkar", "muat"]):
+        return "buruh"
+
+    if any(k in s for k in ["jasa", "pembantu", "art", "asisten rumah tangga", "pengasuh", "penjaga toko", "pelayan", "waiter", "waitress", "parkir"]):
+        return "pekerja jasa"
+
+    if any(k in s for k in ["pekerja lepas", "freelance", "lepas", "serabutan", "tidak tetap", "pengangguran", "tidak bekerja", "ibu rumah tangga", "irt", "rumah tangga"]):
+        return "pekerja lepas"
+
+    return "pekerja lepas"
+
+
+def terapkan_klasifikasi_pekerjaan_lama(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Audit dan klasifikasi pekerjaan lama.
+    Kolom pekerjaan asli disimpan sebagai pekerjaan_asli, lalu pekerjaan diganti
+    menjadi kategori final yang sama dengan data baru.
+    """
+    if "pekerjaan" not in df.columns:
+        raise ValueError("Kolom 'pekerjaan' tidak ditemukan pada dataset lama.")
+
+    audit = pd.DataFrame({"pekerjaan_asli": df["pekerjaan"].astype(str)})
+    audit["pekerjaan_terklasifikasi"] = audit["pekerjaan_asli"].apply(klasifikasi_pekerjaan_lama)
+
+    audit_path = os.path.join(OUTPUT_DIR, "00_audit_klasifikasi_pekerjaan_lama.csv")
+    audit.drop_duplicates().sort_values(
+        ["pekerjaan_terklasifikasi", "pekerjaan_asli"]
+    ).to_csv(audit_path, index=False)
+
+    ringkasan_path = os.path.join(OUTPUT_DIR, "00_ringkasan_klasifikasi_pekerjaan_lama.csv")
+    audit["pekerjaan_terklasifikasi"].value_counts().rename_axis(
+        "pekerjaan_terklasifikasi"
+    ).reset_index(name="jumlah").to_csv(ringkasan_path, index=False)
+
+    df = df.copy()
+    df["pekerjaan_asli"] = df["pekerjaan"]
+    df["pekerjaan"] = audit["pekerjaan_terklasifikasi"]
+
+    print("\\n  ✔ Pekerjaan pada data lama sudah diklasifikasikan ke kategori data baru.")
+    print(f"  [AUDIT] {audit_path}")
+    print(f"  [AUDIT] {ringkasan_path}")
+
+    return df
 
 
 def cek_kolom_wajib(df: pd.DataFrame) -> None:
@@ -687,6 +796,9 @@ for col in df.select_dtypes(include=["object"]).columns:
     df[col] = df[col].apply(normalisasi_teks)
 
 print("\n  ✔ Nilai teks dinormalisasi: strip + lowercase.")
+
+# DATA LAMA: pekerjaan masih bebas, maka diklasifikasikan dulu ke kategori data baru.
+df = terapkan_klasifikasi_pekerjaan_lama(df)
 
 
 sep("BAGIAN 2 — AUDIT CLEANING DATA")
@@ -1159,8 +1271,10 @@ fitur_final_df.to_csv(os.path.join(OUTPUT_DIR, "15_fitur_final_4_skor.csv"), ind
 # Metadata dibuat cukup lengkap agar app.py, evaluasi, SHAP, robustness, dan ablation
 # nanti bisa membaca pipeline yang sama.
 meta = {
-    "model_variant": "CatBoost Final 4 Skor Domain Revisi 18 Variabel Utuh Tanpa Penggabungan Dinding",
+    "model_variant": "CatBoost Final 4 Skor Data Lama dengan Klasifikasi Pekerjaan",
     "dataset_file": FILE_PATH,
+    "pekerjaan_lama_diklasifikasikan": True,
+    "pekerjaan_lama_audit_csv": os.path.join(OUTPUT_DIR, "00_audit_klasifikasi_pekerjaan_lama.csv"),
     "target_col": TARGET_COL,
     "label_map": LABEL_MAP,
     "label_inv": LABEL_INV,
@@ -1252,13 +1366,15 @@ with open(os.path.join(OUTPUT_DIR, "16_metadata_ringkas.json"), "w", encoding="u
 
 # Ringkasan akhir
 summary_lines = []
-summary_lines.append("RINGKASAN TRAINING FINAL 4 SKOR")
+summary_lines.append("RINGKASAN TRAINING FINAL 4 SKOR — DATA LAMA")
 summary_lines.append("=" * 92)
 summary_lines.append("")
 summary_lines.append("A. ALUR DATA")
 summary_lines.append("-" * 92)
 summary_lines.append(f"Dataset awal                    : {n_rows_awal} baris × {n_cols_awal} kolom")
 summary_lines.append("Struktur awal                   : 21 variabel + 1 target")
+summary_lines.append("Dataset sumber                  : DATA LAMA")
+summary_lines.append("Pekerjaan lama                  : diklasifikasikan ke kategori data baru")
 summary_lines.append(f"Duplikasi dihapus               : {duplicate_count} baris")
 summary_lines.append(f"Data setelah hapus duplikasi    : {n_rows_after_dup} baris")
 summary_lines.append(f"Kolom leakage dibuang           : {', '.join(REMOVED_LEAKAGE_COLS)}")
