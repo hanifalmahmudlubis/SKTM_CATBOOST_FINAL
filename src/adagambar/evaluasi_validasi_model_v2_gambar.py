@@ -1,6 +1,6 @@
 """
 ╔══════════════════════════════════════════════════════════════════════════════╗
-║                    evaluasi_validasi_model_final_4skor.py                  ║
+║                    evaluasi_validasi_model_v2_gambar.py                  ║
 ║  Evaluasi dan Validasi Menyeluruh Model CatBoost Final SKTM                 ║
 ║  Versi Baru: 18 Variabel Bersih → 4 Skor Komposit → CatBoost                ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
@@ -17,18 +17,18 @@
 ║      gaji untuk makan                                                        ║
 ║      anggota keluarga penerima beasiswa                                      ║
 ║                                                                            ║
-║  Pembagian skor terbaru:                                                     ║
+║  Pembagian skor terbaru mengikuti training terbaru:                          ║
 ║  1. skor_kemampuan_dasar: 5 variabel                                         ║
 ║     frekuensi makan, gizi, berobat, bahan bakar, baju                        ║
 ║                                                                            ║
-║  2. skor_pendidikan_pekerjaan: 4 variabel                                    ║
-║     pekerjaan, pendidikan, sekolah anak, konsumsi listrik                     ║
+║  2. skor_pendidikan_pekerjaan: 3 variabel                                    ║
+║     pekerjaan, pendidikan, mampu menyekolahkan anak                           ║
 ║                                                                            ║
 ║  3. skor_aset_kendaraan: 4 variabel                                          ║
-║     mobil, motor, jumlah kendaraan, kegunaan kendaraan                       ║
+║     mobil, motor, jumlah kenderaan, kegunaan kenderaan                       ║
 ║                                                                            ║
-║  4. skor_kondisi_hunian: 5 variabel                                          ║
-║     tempat tinggal, atap, dinding, dinding keseluruhan, lantai               ║
+║  4. skor_kondisi_hunian: 6 variabel                                          ║
+║     tempat tinggal, atap, dinding, dinding keseluruhan, lantai, listrik      ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║  Tes keseluruhan yang dijalankan:                                            ║
 ║  BAGIAN 1 — Audit pipeline dan validasi 18 variabel ke 4 skor                ║
@@ -44,10 +44,10 @@
 ║  BAGIAN 11 — Ringkasan final evaluasi                                        ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║  Jalankan:                                                                    ║
-║      python evaluasi_validasi_model_final_4skor.py                           ║
+║      python evaluasi_validasi_model_v2_gambar.py                           ║
 ║                                                                            ║
 ║  Output:                                                                      ║
-║      outputs/evaluasi/                                                       ║
+║      outputs/evaluasi/evaluasigambar/                                                       ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 """
 
@@ -97,7 +97,7 @@ MODEL_PATH = os.path.join("models", "catboost_final.cbm")
 METADATA_PATH = os.path.join("models", "model_metadata.pkl")
 TRAINING_META_PATH = os.path.join("outputs", "training", "pipeline_meta.pkl")
 
-OUTPUT_DIR = os.path.join("outputs", "evaluasi")
+OUTPUT_DIR = r"C:\Users\MSIGAMING\Documents\POLMED\SKRIPSI\PROGRAM\SKTM_CATBOOST_FINAL\outputs\evaluasi\evaluasigambar"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
@@ -389,10 +389,7 @@ def map_tempat_tinggal(v: Any) -> float:
 def map_atap(v: Any) -> float:
     return cat_score(v, {
         "seng kualitas baik": 0.0,
-        "genteng": 0.0,
-        "asbes": 0.5,
         "seng kualitas rendah": 1.0,
-        "rumbia": 1.0,
     }, "atap")
 
 
@@ -401,8 +398,6 @@ def map_dinding(v: Any) -> float:
         "tembok kualitas baik": 0.0,
         "tembok kualitas rendah": 0.5,
         "kayu": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding")
 
 
@@ -410,22 +405,19 @@ def map_dinding_keseluruhan(v: Any) -> float:
     return cat_score(v, {
         "beton": 0.0,
         "plester": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding keseluruhan")
 
 
 def map_lantai(v: Any) -> float:
-    return cat_score(v, {"keramik": 0.0, "semen": 1.0, "tanah": 1.0, "papan": 1.0}, "lantai")
+    return cat_score(v, {
+        "keramik": 0.0,
+        "semen": 1.0,
+    }, "lantai")
 
 
 def map_bahan_bakar(v: Any) -> float:
     return cat_score(v, {
-        "gas 12 kg": 0.0,
-        "lpg 12 kg": 0.0,
-        "gas 5 kg": 0.25,
         "gas 3 kg": 0.5,
-        "minyak tanah": 0.75,
         "kayu bakar": 1.0,
     }, "bahan bakar memasak sehari hari", default=0.5)
 
@@ -450,7 +442,10 @@ def map_listrik(v: Any) -> float:
 
 
 def map_tidak_mampu(v: Any, feature: str) -> float:
-    return cat_score(v, {"iya": 0.0, "ya": 0.0, "tidak": 1.0, "tdk": 1.0}, feature)
+    return cat_score(v, {
+        "iya": 0.0,
+        "tidak": 1.0,
+    }, feature)
 
 
 def map_frekuensi_makan(v: Any) -> float:
@@ -498,7 +493,6 @@ def map_jumlah_kenderaan(v: Any) -> float:
 def map_kegunaan_kenderaan(v: Any) -> float:
     return cat_score(v, {
         "tidak punya kenderaan": 1.0,
-        "tidak punya kendaraan": 1.0,
         "untuk bekerja": 0.5,
         "untuk mobilitas": 0.0,
     }, "kegunaan kenderaan")
@@ -534,7 +528,7 @@ def map_pekerjaan(v: Any) -> float:
 SCORE_COMPONENTS = {
     # 1. Kemampuan dasar:
     # Mengukur pemenuhan kebutuhan hidup paling dasar:
-    # pangan, kesehatan, energi rumah tangga, dan sandang.
+    # pangan, kesehatan, bahan bakar memasak, dan sandang.
     "skor_kemampuan_dasar": [
         ("frekuensi makan per hari", map_frekuensi_makan),
         ("mampu beli makan yang bergizi", lambda v: map_tidak_mampu(v, "mampu beli makan yang bergizi")),
@@ -544,13 +538,11 @@ SCORE_COMPONENTS = {
     ],
 
     # 2. Pendidikan dan pekerjaan:
-    # Menggambarkan kapasitas ekonomi rumah tangga secara struktural.
-    # Konsumsi listrik dimasukkan sebagai proxy penggunaan produktif daya.
+    # Menggambarkan kapasitas pendidikan keluarga dan stabilitas pekerjaan.
     "skor_pendidikan_pekerjaan": [
         ("pekerjaan", map_pekerjaan),
         ("pendidikan tertinggi", map_pendidikan),
         ("mampu menyekolahkan anak", lambda v: map_tidak_mampu(v, "mampu menyekolahkan anak")),
-        ("konsumsi listrik", map_listrik),
     ],
 
     # 3. Aset kendaraan:
@@ -563,17 +555,16 @@ SCORE_COMPONENTS = {
     ],
 
     # 4. Kondisi hunian:
-    # Menilai kualitas tempat tinggal secara fisik.
-    # Dinding dan dinding keseluruhan TIDAK digabung agar 18 variabel tetap terbaca lengkap.
+    # Menilai kualitas fisik rumah dan fasilitas dasar hunian.
     "skor_kondisi_hunian": [
         ("tempat tinggal", map_tempat_tinggal),
         ("atap", map_atap),
         ("dinding", map_dinding),
         ("dinding keseluruhan", map_dinding_keseluruhan),
         ("lantai", map_lantai),
+        ("konsumsi listrik", map_listrik),
     ],
 }
-
 
 def create_4_scores(df_input: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     df = df_input.copy()
@@ -643,6 +634,24 @@ def prepare_dataset() -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.Data
 
     for col in df.select_dtypes(include=["object"]).columns:
         df[col] = df[col].apply(normalisasi_teks)
+
+    # Audit kategori aktual dataset.
+    # Ini memastikan mapping evaluasi mengikuti kategori data, bukan kategori tambahan.
+    kategori_audit_cols = RAW_21_FEATURES + [TARGET_COL]
+    kategori_rows = []
+    for col in kategori_audit_cols:
+        if col in df.columns:
+            for value, count in df[col].value_counts(dropna=False).items():
+                kategori_rows.append({
+                    "kolom": col,
+                    "nilai": value,
+                    "jumlah": int(count),
+                })
+
+    pd.DataFrame(kategori_rows).to_csv(
+        os.path.join(OUTPUT_DIR, "E0_audit_kategori_aktual_dataset.csv"),
+        index=False,
+    )
 
     # Missing audit
     missing_df = df.isna().sum().reset_index()
@@ -1738,7 +1747,7 @@ def main():
 
     # Metadata evaluasi ringan
     eval_meta = {
-        "script": "evaluasi_validasi_model_final_4skor.py",
+        "script": "evaluasi_validasi_model_v2_gambar.py",
         "dataset": FILE_PATH,
         "model_path": MODEL_PATH,
         "metadata_path": METADATA_PATH,

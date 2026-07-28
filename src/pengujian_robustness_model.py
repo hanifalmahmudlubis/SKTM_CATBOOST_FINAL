@@ -1,73 +1,3 @@
-"""
-pengujian_robustness_model.py
-==============================
-Validasi Reliabilitas dan Kestabilan Model — CatBoost SKTM Final 4 Skor
-=======================================================================
-
-Versi ini sudah disesuaikan dengan pipeline final terbaru:
-
-    22 kolom awal
-    = 21 variabel administrasi + 1 target
-
-    Cleaning:
-        1. Hapus duplikasi
-        2. Hapus gaji
-        3. Hapus gaji untuk makan
-        4. Hapus anggota keluarga penerima beasiswa
-
-    Sisa:
-        18 variabel bersih
-
-    Feature engineering:
-        18 variabel bersih → 4 skor komposit
-
-    Input model:
-        Hanya 4 skor komposit.
-        Tidak ada 18 fitur mentah langsung.
-        Tidak ada 16+4.
-        Tidak ada skor total.
-        Tidak ada double reading.
-
-Urutan fitur WAJIB mengikuti training.py final:
-    1. skor_kondisi_hunian
-    2. skor_kemampuan_dasar
-    3. skor_aset_kendaraan
-    4. skor_pendidikan_pekerjaan
-
-Pembagian skor final:
-    skor_kondisi_hunian:
-        tempat tinggal, atap, dinding, dinding keseluruhan, lantai
-
-    skor_kemampuan_dasar:
-        frekuensi makan per hari, mampu beli makan yang bergizi,
-        mampu berobat, bahan bakar memasak sehari hari,
-        mampu beli baju 2x setahun
-
-    skor_aset_kendaraan:
-        punya mobil, punya motor, jumlah kenderaan, kegunaan kenderaan
-
-    skor_pendidikan_pekerjaan:
-        pekerjaan, pendidikan tertinggi, mampu menyekolahkan anak,
-        konsumsi listrik
-
-Cakupan pengujian:
-    BAGIAN 1  — Audit cleaning dan grouping 18 variabel ke 4 skor
-    BAGIAN 2  — Audit data leakage
-    BAGIAN 3  — Persiapan dataset final 4 skor
-    BAGIAN 4  — Baseline train-test gap
-    BAGIAN 5  — Learning curve
-    BAGIAN 6  — Stability test multi-random-state
-    BAGIAN 7  — Analisis tren stabilitas checkpoint random-state
-    BAGIAN 8  — Stabilitas feature importance antar random-state
-    BAGIAN 9  — Ringkasan robustness dan laporan TXT
-
-Jalankan:
-    python pengujian_robustness_model.py
-
-Output:
-    outputs/robustness/
-"""
-
 # ══════════════════════════════════════════════════════════════════════════════
 # BAGIAN 0 — IMPORT LIBRARY DAN KONFIGURASI GLOBAL
 # ══════════════════════════════════════════════════════════════════════════════
@@ -450,10 +380,7 @@ def map_tempat_tinggal(v: Any) -> float:
 def map_atap(v: Any) -> float:
     return cat_score(v, {
         "seng kualitas baik": 0.0,
-        "genteng": 0.0,
-        "asbes": 0.5,
         "seng kualitas rendah": 1.0,
-        "rumbia": 1.0,
     }, "atap")
 
 
@@ -462,8 +389,6 @@ def map_dinding(v: Any) -> float:
         "tembok kualitas baik": 0.0,
         "tembok kualitas rendah": 0.5,
         "kayu": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding")
 
 
@@ -471,8 +396,6 @@ def map_dinding_keseluruhan(v: Any) -> float:
     return cat_score(v, {
         "beton": 0.0,
         "plester": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding keseluruhan")
 
 
@@ -480,18 +403,12 @@ def map_lantai(v: Any) -> float:
     return cat_score(v, {
         "keramik": 0.0,
         "semen": 1.0,
-        "tanah": 1.0,
-        "papan": 1.0,
     }, "lantai")
 
 
 def map_bahan_bakar(v: Any) -> float:
     return cat_score(v, {
-        "gas 12 kg": 0.0,
-        "lpg 12 kg": 0.0,
-        "gas 5 kg": 0.25,
         "gas 3 kg": 0.5,
-        "minyak tanah": 0.75,
         "kayu bakar": 1.0,
     }, "bahan bakar memasak sehari hari", default=0.5)
 
@@ -518,9 +435,7 @@ def map_listrik(v: Any) -> float:
 def map_tidak_mampu(v: Any, feature: str) -> float:
     return cat_score(v, {
         "iya": 0.0,
-        "ya": 0.0,
         "tidak": 1.0,
-        "tdk": 1.0,
     }, feature)
 
 
@@ -569,7 +484,6 @@ def map_jumlah_kenderaan(v: Any) -> float:
 def map_kegunaan_kenderaan(v: Any) -> float:
     return cat_score(v, {
         "tidak punya kenderaan": 1.0,
-        "tidak punya kendaraan": 1.0,
         "untuk bekerja": 0.5,
         "untuk mobilitas": 0.0,
     }, "kegunaan kenderaan")
@@ -603,13 +517,21 @@ def map_pekerjaan(v: Any) -> float:
 
 
 SCORE_COMPONENTS = {
+    # 1. Kondisi hunian:
+    # Menilai kualitas fisik rumah dan fasilitas dasar hunian.
+    # Konsumsi listrik masuk ke hunian sesuai training terbaru.
     "skor_kondisi_hunian": [
         ("tempat tinggal", map_tempat_tinggal),
         ("atap", map_atap),
         ("dinding", map_dinding),
         ("dinding keseluruhan", map_dinding_keseluruhan),
         ("lantai", map_lantai),
+        ("konsumsi listrik", map_listrik),
     ],
+
+    # 2. Kemampuan dasar:
+    # Mengukur pemenuhan kebutuhan hidup paling dasar:
+    # pangan, kesehatan, bahan bakar memasak, dan sandang.
     "skor_kemampuan_dasar": [
         ("frekuensi makan per hari", map_frekuensi_makan),
         ("mampu beli makan yang bergizi", lambda v: map_tidak_mampu(v, "mampu beli makan yang bergizi")),
@@ -617,20 +539,24 @@ SCORE_COMPONENTS = {
         ("bahan bakar memasak sehari hari", map_bahan_bakar),
         ("mampu beli baju 2x setahun", lambda v: map_tidak_mampu(v, "mampu beli baju 2x setahun")),
     ],
+
+    # 3. Aset kendaraan:
+    # Mengukur kepemilikan aset bergerak atau aset mobilitas.
     "skor_aset_kendaraan": [
         ("punya mobil", lambda v: map_punya_aset(v, "punya mobil")),
         ("punya motor", lambda v: map_punya_aset(v, "punya motor")),
         ("jumlah kenderaan", map_jumlah_kenderaan),
         ("kegunaan kenderaan", map_kegunaan_kenderaan),
     ],
+
+    # 4. Pendidikan dan pekerjaan:
+    # Menggambarkan kapasitas pendidikan keluarga dan stabilitas pekerjaan.
     "skor_pendidikan_pekerjaan": [
         ("pekerjaan", map_pekerjaan),
         ("pendidikan tertinggi", map_pendidikan),
         ("mampu menyekolahkan anak", lambda v: map_tidak_mampu(v, "mampu menyekolahkan anak")),
-        ("konsumsi listrik", map_listrik),
     ],
 }
-
 
 def buat_4_skor(df_input: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     df = df_input.copy()
@@ -701,6 +627,24 @@ def load_clean_score_dataset() -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame
 
     for col in df_raw.select_dtypes(include=["object"]).columns:
         df_raw[col] = df_raw[col].apply(normalisasi_teks)
+
+    # Audit kategori aktual dataset.
+    # Ini memastikan robustness memakai mapping kategori yang sama dengan training terbaru.
+    kategori_audit_cols = RAW_21_FEATURES + [TARGET_COL]
+    kategori_rows = []
+    for col in kategori_audit_cols:
+        if col in df_raw.columns:
+            for value, count in df_raw[col].value_counts(dropna=False).items():
+                kategori_rows.append({
+                    "kolom": col,
+                    "nilai": value,
+                    "jumlah": int(count),
+                })
+
+    simpan_csv(
+        pd.DataFrame(kategori_rows),
+        "R0_audit_kategori_aktual_dataset.csv",
+    )
 
     missing_df = df_raw.isna().sum().reset_index()
     missing_df.columns = ["kolom", "jumlah_missing"]

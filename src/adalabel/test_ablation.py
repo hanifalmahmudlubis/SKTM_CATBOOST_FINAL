@@ -29,12 +29,16 @@ Versi final sesuai pipeline terbaru:
         tidak ada skor total.
         tidak ada double reading.
 
-Urutan fitur final, wajib sama dengan training.py:
+Urutan fitur final, wajib sama dengan training.py terbaru:
 
     1. skor_kondisi_hunian
+       komponen: tempat tinggal, atap, dinding, dinding keseluruhan, lantai, konsumsi listrik
     2. skor_kemampuan_dasar
+       komponen: frekuensi makan, gizi, berobat, bahan bakar, baju
     3. skor_aset_kendaraan
+       komponen: mobil, motor, jumlah kenderaan, kegunaan kenderaan
     4. skor_pendidikan_pekerjaan
+       komponen: pekerjaan, pendidikan tertinggi, mampu menyekolahkan anak
 
 Tujuan ablation:
     Menguji apakah setiap skor komposit memang berkontribusi terhadap performa model.
@@ -75,6 +79,30 @@ Output:
     outputs/ablation/
 """
 
+# ╔══════════════════════════════════════════════════════════════════════════════╗
+# ║ LABEL CEPAT UNTUK TES CODING — GUNAKAN CTRL+F                              ║
+# ╠══════════════════════════════════════════════════════════════════════════════╣
+# ║ [LABEL:PATH_OUTPUT]              Lokasi dataset dan folder output ablation  ║
+# ║ [LABEL:TARGET_FITUR]             Target, label, dan daftar fitur            ║
+# ║ [LABEL:PARAMETER_EKSPERIMEN]     Random state, K-Fold, Multi-RS, threshold  ║
+# ║ [LABEL:UTILITAS]                 Fungsi print, simpan CSV/plot, validasi    ║
+# ║ [LABEL:MAPPING_SKOR]             Mapping kategori 18 variabel ke skor 0-1   ║
+# ║ [LABEL:BUAT_4_SKOR]              Pembentukan 4 skor komposit                ║
+# ║ [LABEL:LOAD_CLEANING]            Load data, cleaning, audit, dan skor        ║
+# ║ [LABEL:VARIAN_ABLATION]          Membuat 15 kombinasi varian fitur           ║
+# ║ [LABEL:TRAIN_EVAL_VARIAN]        Training dan evaluasi 1 varian CatBoost     ║
+# ║ [LABEL:HOLDOUT]                  Ablation pada hold-out RS=42                ║
+# ║ [LABEL:KFOLD]                    Ablation Stratified K-Fold                  ║
+# ║ [LABEL:MULTI_RS]                 Ablation Multi-Random-State                 ║
+# ║ [LABEL:AGREGASI]                 Rata-rata, std, min, max hasil eksperimen   ║
+# ║ [LABEL:DELTA_RANKING]            Delta terhadap full model dan ranking final ║
+# ║ [LABEL:VISUALISASI]              Grafik hasil ablation                       ║
+# ║ [LABEL:RINGKASAN_TXT]            Ringkasan narasi hasil ablation             ║
+# ║ [LABEL:MAIN_FLOW]                Urutan eksekusi utama script                ║
+# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # BAGIAN 0 — IMPORT DAN KONFIGURASI
 # ══════════════════════════════════════════════════════════════════════════════
@@ -107,6 +135,10 @@ warnings.filterwarnings("ignore")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:PATH_OUTPUT]
+# Bagian ini menentukan file dataset input dan folder output hasil ablation.
+# Path ini dipakai oleh semua proses di bawahnya.
+#
 # Path
 # ─────────────────────────────────────────────────────────────────────────────
 FILE_PATH = "DATA_PEMOHON_SKTM_BENERAN_RILL_CLEANING.xlsx"
@@ -115,6 +147,10 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:TARGET_FITUR]
+# Bagian ini mendefinisikan target, label 0/1, daftar 21 fitur awal,
+# 18 fitur bersih, 4 skor komposit, dan fitur terlarang seperti skor total.
+#
 # Target dan kolom
 # ─────────────────────────────────────────────────────────────────────────────
 TARGET_COL = "status kelayakan"
@@ -190,6 +226,10 @@ FORBIDDEN_SCORE_FEATURES = [
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:PARAMETER_EKSPERIMEN]
+# Bagian ini mengatur random state, ukuran test, K-Fold, Multi-RS,
+# rentang threshold, target metrik, dan parameter CatBoost.
+#
 # Konfigurasi eksperimen
 # ─────────────────────────────────────────────────────────────────────────────
 RANDOM_STATE = 42
@@ -219,6 +259,9 @@ CB_PARAMS = {
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:WARNA_PLOT]
+# Bagian ini mengatur warna dan style matplotlib untuk semua grafik output.
+#
 # Warna plot
 # ─────────────────────────────────────────────────────────────────────────────
 C = {
@@ -251,18 +294,36 @@ plt.rcParams.update({
 # BAGIAN 0B — UTILITAS
 # ══════════════════════════════════════════════════════════════════════════════
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:UTILITAS_SEP]
+# Fungsi: Mencetak garis pemisah besar di terminal agar output tiap tahap mudah dibaca.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def sep(teks: str, lebar: int = 92) -> None:
     print("\n" + "═" * lebar)
     print(f"  {teks}")
     print("═" * lebar)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:UTILITAS_SUB]
+# Fungsi: Mencetak subjudul kecil di terminal untuk membedakan subproses dalam satu bagian.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def sub(teks: str, lebar: int = 84) -> None:
     print("\n" + "─" * lebar)
     print(f"  {teks}")
     print("─" * lebar)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:UTILITAS_SIMPAN_CSV]
+# Fungsi: Menyimpan DataFrame hasil audit/evaluasi ke file CSV pada folder outputs/ablation.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def simpan_csv(df: pd.DataFrame, nama_file: str) -> str:
     path = os.path.join(OUTPUT_DIR, nama_file)
     df.to_csv(path, index=False)
@@ -270,6 +331,12 @@ def simpan_csv(df: pd.DataFrame, nama_file: str) -> str:
     return path
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:UTILITAS_SIMPAN_PLOT]
+# Fungsi: Menyimpan gambar visualisasi matplotlib ke folder outputs/ablation.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def simpan_plot(fig, nama_file: str) -> str:
     path = os.path.join(OUTPUT_DIR, nama_file)
     fig.savefig(path, bbox_inches="tight", dpi=130)
@@ -278,12 +345,24 @@ def simpan_plot(fig, nama_file: str) -> str:
     return path
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:UTILITAS_NORMALISASI_TEKS]
+# Fungsi: Membersihkan teks kategori dengan strip dan lowercase agar mapping konsisten.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def normalisasi_teks(x: Any) -> Any:
     if pd.isna(x):
         return x
     return str(x).strip().lower()
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:VALIDASI_TANPA_SKOR_TOTAL]
+# Fungsi: Memastikan tidak ada fitur skor total yang masuk ke pipeline, supaya tidak terjadi double reading.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def pastikan_tanpa_skor_total(dataframe: pd.DataFrame, daftar_fitur: List[str] = None) -> None:
     kandidat = list(dataframe.columns)
     if daftar_fitur is not None:
@@ -303,6 +382,12 @@ def pastikan_tanpa_skor_total(dataframe: pd.DataFrame, daftar_fitur: List[str] =
         )
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:METRIK_SAFE_ROC_AUC]
+# Fungsi: Menghitung ROC-AUC secara aman, mengembalikan NaN jika kelas tidak lengkap.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def safe_roc_auc(y_true, y_prob) -> float:
     try:
         if len(np.unique(y_true)) < 2:
@@ -312,10 +397,22 @@ def safe_roc_auc(y_true, y_prob) -> float:
         return np.nan
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:PREDIKSI_THRESHOLD]
+# Fungsi: Mengubah probabilitas P(Layak) menjadi label prediksi berdasarkan threshold.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def pred_from_threshold(prob_layak: np.ndarray, threshold: float) -> np.ndarray:
     return (prob_layak >= threshold).astype(int)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:METRIK_EVALUASI]
+# Fungsi: Menghitung accuracy, precision, recall, F1, ROC-AUC, dan confusion matrix.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def hitung_metrik(y_true, y_pred, prob_layak) -> Dict[str, float]:
     y_true = np.asarray(y_true).astype(int).ravel()
     y_pred = np.asarray(y_pred).astype(int).ravel()
@@ -342,6 +439,12 @@ def hitung_metrik(y_true, y_pred, prob_layak) -> Dict[str, float]:
     }
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:THRESHOLD_TUNING]
+# Fungsi: Mencari threshold terbaik berdasarkan F1-score kelas Tidak Layak.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def tune_threshold_f1_tidak(y_true, prob_layak) -> Tuple[float, float, pd.DataFrame]:
     rows = []
     best_thr = 0.50
@@ -362,6 +465,12 @@ def tune_threshold_f1_tidak(y_true, prob_layak) -> Tuple[float, float, pd.DataFr
     return best_thr, best_f1, pd.DataFrame(rows)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:STATUS_DELTA]
+# Fungsi: Memberi status perubahan performa varian terhadap full model.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def status_delta(delta: float, batas_kecil: float = 0.01, batas_sedang: float = 0.03) -> str:
     """
     Delta dihitung sebagai:
@@ -379,6 +488,12 @@ def status_delta(delta: float, batas_kecil: float = 0.01, batas_sedang: float = 
     return "turun_signifikan"
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:REKOMENDASI_VARIAN]
+# Fungsi: Memberi interpretasi apakah varian full, leave-one-out, single, pair, atau three-score penting.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def status_rekomendasi_varian(row: pd.Series) -> str:
     if row["variant_name"] == "FULL_4_SKOR":
         return "MODEL_FINAL_ACUAN"
@@ -409,6 +524,12 @@ def status_rekomendasi_varian(row: pd.Series) -> str:
 UNKNOWN_SCORE_VALUES = []
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_CAT_SCORE]
+# Fungsi: Fungsi umum untuk mengubah kategori teks menjadi skor numerik 0-1.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def cat_score(value: Any, mapping: Dict[str, float], feature: str, default: float = 0.0) -> float:
     if pd.isna(value):
         UNKNOWN_SCORE_VALUES.append({
@@ -432,6 +553,12 @@ def cat_score(value: Any, mapping: Dict[str, float], feature: str, default: floa
     return default
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_TEMPAT_TINGGAL]
+# Fungsi: Mapping tempat tinggal ke skor kerentanan hunian.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_tempat_tinggal(v: Any) -> float:
     return cat_score(v, {
         "milik sendiri": 0.0,
@@ -440,55 +567,78 @@ def map_tempat_tinggal(v: Any) -> float:
     }, "tempat tinggal")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_ATAP]
+# Fungsi: Mapping kualitas atap ke skor kerentanan hunian.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_atap(v: Any) -> float:
     return cat_score(v, {
         "seng kualitas baik": 0.0,
-        "genteng": 0.0,
-        "asbes": 0.5,
         "seng kualitas rendah": 1.0,
-        "rumbia": 1.0,
     }, "atap")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_DINDING]
+# Fungsi: Mapping jenis/kualitas dinding ke skor kerentanan hunian.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_dinding(v: Any) -> float:
     return cat_score(v, {
         "tembok kualitas baik": 0.0,
         "tembok kualitas rendah": 0.5,
         "kayu": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_DINDING_KESELURUHAN]
+# Fungsi: Mapping kondisi dinding keseluruhan ke skor kerentanan hunian.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_dinding_keseluruhan(v: Any) -> float:
     return cat_score(v, {
         "beton": 0.0,
         "plester": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding keseluruhan")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_LANTAI]
+# Fungsi: Mapping jenis lantai ke skor kerentanan hunian.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_lantai(v: Any) -> float:
     return cat_score(v, {
         "keramik": 0.0,
         "semen": 1.0,
-        "tanah": 1.0,
-        "papan": 1.0,
     }, "lantai")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_BAHAN_BAKAR]
+# Fungsi: Mapping bahan bakar memasak ke skor kemampuan dasar.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_bahan_bakar(v: Any) -> float:
     return cat_score(v, {
-        "gas 12 kg": 0.0,
-        "lpg 12 kg": 0.0,
-        "gas 5 kg": 0.25,
         "gas 3 kg": 0.5,
-        "minyak tanah": 0.75,
         "kayu bakar": 1.0,
     }, "bahan bakar memasak sehari hari", default=0.5)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_LISTRIK]
+# Fungsi: Mapping konsumsi listrik ke skor kondisi hunian.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_listrik(v: Any) -> float:
     try:
         x = float(v)
@@ -508,15 +658,25 @@ def map_listrik(v: Any) -> float:
     return 0.0
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_IYA_TIDAK]
+# Fungsi: Mapping jawaban iya/tidak untuk indikator kemampuan ekonomi.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_tidak_mampu(v: Any, feature: str) -> float:
     return cat_score(v, {
         "iya": 0.0,
-        "ya": 0.0,
         "tidak": 1.0,
-        "tdk": 1.0,
     }, feature)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_FREKUENSI_MAKAN]
+# Fungsi: Mapping frekuensi makan harian ke skor kemampuan dasar.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_frekuensi_makan(v: Any) -> float:
     try:
         x = int(float(v))
@@ -536,10 +696,22 @@ def map_frekuensi_makan(v: Any) -> float:
     return 0.0
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_ASET]
+# Fungsi: Mapping kepemilikan aset kendaraan, tidak punya aset berarti lebih rentan.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_punya_aset(v: Any, feature: str) -> float:
     return map_tidak_mampu(v, feature)
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_JUMLAH_KENDERAAN]
+# Fungsi: Mapping jumlah kendaraan ke skor aset kendaraan.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_jumlah_kenderaan(v: Any) -> float:
     try:
         x = int(float(v))
@@ -559,15 +731,26 @@ def map_jumlah_kenderaan(v: Any) -> float:
     return 0.0
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_KEGUNAAN_KENDERAAN]
+# Fungsi: Mapping kegunaan kendaraan ke skor aset kendaraan.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_kegunaan_kenderaan(v: Any) -> float:
     return cat_score(v, {
         "tidak punya kenderaan": 1.0,
-        "tidak punya kendaraan": 1.0,
         "untuk bekerja": 0.5,
         "untuk mobilitas": 0.0,
     }, "kegunaan kenderaan")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_PENDIDIKAN]
+# Fungsi: Mapping pendidikan tertinggi ke skor pendidikan-pekerjaan.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_pendidikan(v: Any) -> float:
     return cat_score(v, {
         "sd": 1.0,
@@ -579,6 +762,12 @@ def map_pendidikan(v: Any) -> float:
     }, "pendidikan tertinggi")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:MAPPING_PEKERJAAN]
+# Fungsi: Mapping kategori pekerjaan ke skor pendidikan-pekerjaan.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def map_pekerjaan(v: Any) -> float:
     return cat_score(v, {
         "pemulung": 1.0,
@@ -596,13 +785,21 @@ def map_pekerjaan(v: Any) -> float:
 
 
 SCORE_COMPONENTS = {
+    # 1. Kondisi hunian:
+    # Menilai kualitas fisik rumah dan fasilitas dasar hunian.
+    # Konsumsi listrik masuk ke hunian sesuai training terbaru.
     "skor_kondisi_hunian": [
         ("tempat tinggal", map_tempat_tinggal),
         ("atap", map_atap),
         ("dinding", map_dinding),
         ("dinding keseluruhan", map_dinding_keseluruhan),
         ("lantai", map_lantai),
+        ("konsumsi listrik", map_listrik),
     ],
+
+    # 2. Kemampuan dasar:
+    # Mengukur pemenuhan kebutuhan hidup paling dasar:
+    # pangan, kesehatan, bahan bakar memasak, dan sandang.
     "skor_kemampuan_dasar": [
         ("frekuensi makan per hari", map_frekuensi_makan),
         ("mampu beli makan yang bergizi", lambda v: map_tidak_mampu(v, "mampu beli makan yang bergizi")),
@@ -610,20 +807,24 @@ SCORE_COMPONENTS = {
         ("bahan bakar memasak sehari hari", map_bahan_bakar),
         ("mampu beli baju 2x setahun", lambda v: map_tidak_mampu(v, "mampu beli baju 2x setahun")),
     ],
+
+    # 3. Aset kendaraan:
+    # Mengukur kepemilikan aset bergerak atau aset mobilitas.
     "skor_aset_kendaraan": [
         ("punya mobil", lambda v: map_punya_aset(v, "punya mobil")),
         ("punya motor", lambda v: map_punya_aset(v, "punya motor")),
         ("jumlah kenderaan", map_jumlah_kenderaan),
         ("kegunaan kenderaan", map_kegunaan_kenderaan),
     ],
+
+    # 4. Pendidikan dan pekerjaan:
+    # Menggambarkan kapasitas pendidikan keluarga dan stabilitas pekerjaan.
     "skor_pendidikan_pekerjaan": [
         ("pekerjaan", map_pekerjaan),
         ("pendidikan tertinggi", map_pendidikan),
         ("mampu menyekolahkan anak", lambda v: map_tidak_mampu(v, "mampu menyekolahkan anak")),
-        ("konsumsi listrik", map_listrik),
     ],
 }
-
 
 def buat_4_skor(df_input: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     df = df_input.copy()
@@ -695,6 +896,24 @@ def load_clean_score_dataset() -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame
 
     for col in df_raw.select_dtypes(include=["object"]).columns:
         df_raw[col] = df_raw[col].apply(normalisasi_teks)
+
+    # Audit kategori aktual dataset.
+    # Ini memastikan ablation memakai mapping kategori yang sama dengan training terbaru.
+    kategori_audit_cols = RAW_21_FEATURES + [TARGET_COL]
+    kategori_rows = []
+    for col in kategori_audit_cols:
+        if col in df_raw.columns:
+            for value, count in df_raw[col].value_counts(dropna=False).items():
+                kategori_rows.append({
+                    "kolom": col,
+                    "nilai": value,
+                    "jumlah": int(count),
+                })
+
+    simpan_csv(
+        pd.DataFrame(kategori_rows),
+        "A0_audit_kategori_aktual_dataset.csv",
+    )
 
     missing_df = df_raw.isna().sum().reset_index()
     missing_df.columns = ["kolom", "jumlah_missing"]
@@ -934,6 +1153,12 @@ def train_eval_variant(
     }
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:ROW_HASIL_EVALUASI]
+# Fungsi: Mengubah hasil evaluasi satu varian menjadi satu baris tabel hasil.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def result_row_from_eval(
     variant_info: pd.Series,
     eval_result: Dict[str, Any],
@@ -1257,6 +1482,12 @@ def build_final_comparison(holdout_df, kfold_agg, multi_agg) -> pd.DataFrame:
 # BAGIAN 7 — PLOT
 # ══════════════════════════════════════════════════════════════════════════════
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:PLOT_HOLDOUT]
+# Fungsi: Membuat grafik perbandingan F1 Tidak Layak pada hasil hold-out.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def plot_holdout_comparison(holdout_df: pd.DataFrame):
     df = holdout_df.copy()
     # Fokuskan ke full + leave-one-out + single score agar grafik tidak seperti pasar malam.
@@ -1282,6 +1513,12 @@ def plot_holdout_comparison(holdout_df: pd.DataFrame):
     simpan_plot(fig, "A2_holdout_f1_tidak_comparison.png")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:PLOT_MULTI_RS]
+# Fungsi: Membuat visualisasi ringkasan Multi-RS, leave-one-out, dan single-score.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def plot_multi_comparison(comparison_df: pd.DataFrame):
     focus = comparison_df[comparison_df["variant_type"].isin(["full", "leave_one_out", "single_score"])].copy()
     focus = focus.sort_values("multi_test_f1_tidak_mean", ascending=True)
@@ -1336,6 +1573,12 @@ def plot_multi_comparison(comparison_df: pd.DataFrame):
     simpan_plot(fig, "A5_ablation_summary_visual.png")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:PLOT_RANKING]
+# Fungsi: Membuat grafik ranking semua varian berdasarkan final score.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def plot_all_variant_ranking(comparison_df: pd.DataFrame):
     df = comparison_df.sort_values("final_score", ascending=True).copy()
 
@@ -1354,6 +1597,12 @@ def plot_all_variant_ranking(comparison_df: pd.DataFrame):
     simpan_plot(fig, "A6_all_variant_ranking.png")
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [LABEL:PLOT_HEATMAP]
+# Fungsi: Membuat heatmap metrik Multi-RS semua varian ablation.
+# Catatan: blok ini hanya label/komentar, tidak mengubah logika program.
+# ─────────────────────────────────────────────────────────────────────────────
 def plot_heatmap_metric(comparison_df: pd.DataFrame):
     df = comparison_df.sort_values("final_rank").copy()
     metrics = [
@@ -1413,6 +1662,9 @@ def tulis_ringkasan(
     lines.append("-" * 92)
     lines.append("Model final menggunakan 18 variabel bersih yang dikelompokkan menjadi 4 skor komposit.")
     lines.append("Input model hanya 4 skor, bukan 18 variabel mentah dan bukan 16+4.")
+    lines.append("Struktur skor mengikuti training terbaru: konsumsi listrik berada pada skor kondisi hunian.")
+    lines.append("Mampu menyekolahkan anak berada pada skor pendidikan-pekerjaan.")
+    lines.append("Mapping kategori mengikuti nilai aktual dataset tanpa kategori tambahan.")
     lines.append("Gaji dihapus karena berisiko leakage. Dua kolom konstan juga dihapus.")
     lines.append("Urutan fitur model:")
     for i, feat in enumerate(SCORE_FEATURES, 1):
@@ -1521,29 +1773,47 @@ def main():
     Kita sedang membuat skripsi, bukan judi fitur.
 """)
 
+    # [LABEL:MAIN_01_LOAD_CLEANING]
+    # Menjalankan load dataset, cleaning, audit pipeline, dan pembentukan 4 skor.
     df_raw, df_clean, df_score, detail_score_df, mapping_score_df = load_clean_score_dataset()
 
+    # [LABEL:MAIN_02_SIAPKAN_X_Y]
+    # Menentukan X sebagai 4 skor komposit dan y sebagai target kelayakan.
     X = df_score[SCORE_FEATURES].copy()
     y = df_score[TARGET_COL].map(LABEL_MAP).copy()
 
     if y.isnull().any():
         raise ValueError("Target mengandung nilai tidak dikenal: " + str(df_score[TARGET_COL].unique().tolist()))
 
+    # [LABEL:MAIN_03_GENERATE_VARIAN]
+    # Membuat 15 varian kombinasi fitur untuk ablation test.
     variants_df = generate_ablation_variants()
 
+    # [LABEL:MAIN_04_HOLDOUT]
+    # Menguji seluruh varian pada hold-out random state 42.
     holdout_df = run_holdout_ablation(X, y, variants_df)
+    # [LABEL:MAIN_05_KFOLD]
+    # Menguji seluruh varian menggunakan Stratified K-Fold.
     kfold_detail, kfold_agg = run_kfold_ablation(X, y, variants_df)
+    # [LABEL:MAIN_06_MULTI_RS]
+    # Menguji seluruh varian pada banyak random state untuk melihat kestabilan.
     multi_detail, multi_agg = run_multi_rs_ablation(X, y, variants_df)
 
+    # [LABEL:MAIN_07_COMPARISON]
+    # Menggabungkan hasil hold-out, K-Fold, Multi-RS, lalu menghitung delta dan ranking final.
     comparison_df = build_final_comparison(holdout_df, kfold_agg, multi_agg)
 
     sep("BAGIAN 6 — VISUALISASI ABLATION")
 
+    # [LABEL:MAIN_08_PLOT]
+    # Membuat semua visualisasi ablation.
     plot_holdout_comparison(holdout_df)
     plot_multi_comparison(comparison_df)
     plot_all_variant_ranking(comparison_df)
     plot_heatmap_metric(comparison_df)
 
+    # [LABEL:MAIN_09_RINGKASAN]
+    # Membuat ringkasan TXT untuk dibaca dan dimasukkan ke laporan.
     ringkasan_path = tulis_ringkasan(
         pipeline_audit=pd.read_csv(os.path.join(OUTPUT_DIR, "A0_pipeline_audit.csv")),
         variants_df=variants_df,
@@ -1553,8 +1823,11 @@ def main():
         comparison_df=comparison_df,
     )
 
+    # [LABEL:MAIN_10_METADATA]
+    # Menyimpan metadata eksperimen ablation dalam file JSON.
     metadata = {
         "script": "test_ablation.py",
+        "pipeline_variant": "Ablation update training terbaru: listrik ke hunian, sekolah anak ke pendidikan-pekerjaan, mapping kategori aktual dataset",
         "dataset": FILE_PATH,
         "target_col": TARGET_COL,
         "removed_leakage_cols": REMOVED_LEAKAGE_COLS,

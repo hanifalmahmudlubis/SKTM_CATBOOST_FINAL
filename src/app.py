@@ -1,12 +1,7 @@
-"""
-app.py — Sistem Rekomendasi Kelayakan SKTM
-==========================================
-Aplikasi Streamlit berbasis CatBoost untuk penentuan kelayakan SKTM.
-"""
-
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from datetime import datetime
 from io import BytesIO
@@ -28,8 +23,9 @@ try:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
     from reportlab.lib.units import cm
+    from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
     REPORTLAB_AVAILABLE = True
 except Exception:
     REPORTLAB_AVAILABLE = False
@@ -303,7 +299,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 BASE_DIR = SCRIPT_DIR.parent if SCRIPT_DIR.name.lower() == "src" else SCRIPT_DIR
 APP_DATA_DIR = BASE_DIR / "app_data"
 APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
-RIWAYAT_DB = APP_DATA_DIR / "riwayat_analisis.csv"
+DATABASE_XLSX = APP_DATA_DIR / "database_sktm.xlsx"
+LEGACY_RIWAYAT_CSV = APP_DATA_DIR / "riwayat_analisis.csv"
 
 MODEL_CANDIDATES = [
     BASE_DIR / "models" / "catboost_final.cbm",
@@ -316,9 +313,24 @@ META_CANDIDATES = [
     BASE_DIR / "model_metadata.pkl",
     BASE_DIR / "outputs" / "training" / "pipeline_meta.pkl",
 ]
-SHAP_IMPORTANCE_CANDIDATES = [BASE_DIR / "outputs" / "shap" / "S1_shap_feature_importance_global_4skor.csv"]
+SHAP_IMPORTANCE_CANDIDATES = [
+    BASE_DIR / "outputs" / "shap" / "S1_shap_feature_importance_global_4skor.csv",
+]
+TRAINING_IMPORTANCE_CANDIDATES = [
+    BASE_DIR / "outputs" / "training" / "14_feature_importance_4_skor.csv",
+    BASE_DIR / "outputs" / "training" / "E7_feature_importance_4_skor.csv",
+]
+ROBUSTNESS_IMPORTANCE_CANDIDATES = [
+    BASE_DIR / "outputs" / "robustness" / "R8_feature_importance_stability.csv",
+]
 ABLATION_CANDIDATES = [BASE_DIR / "outputs" / "ablation" / "A5_final_ablation_comparison.csv"]
-ROBUSTNESS_CANDIDATES = [BASE_DIR / "outputs" / "robustness" / "R7_checkpoint_summary.csv"]
+EVALUASI_CANDIDATES = [BASE_DIR / "outputs" / "evaluasi" / "E1_metrik_test_set_dan_train.csv"]
+KFOLD_EVALUASI_CANDIDATES = [BASE_DIR / "outputs" / "evaluasi" / "E4_kfold_agregat.csv"]
+MULTI_EVALUASI_CANDIDATES = [BASE_DIR / "outputs" / "evaluasi" / "E5_multi_rs_summary.csv"]
+ROBUSTNESS_CANDIDATES = [
+    BASE_DIR / "outputs" / "robustness" / "R7_checkpoint_summary.csv",
+    BASE_DIR / "outputs" / "robustness" / "R_laporan_analisis_robustness.txt",
+]
 
 LABEL_INV = {1: "Layak", 0: "Tidak Layak"}
 DEFAULT_THRESHOLD = 0.50
@@ -331,10 +343,10 @@ SCORE_TITLES = {
     "skor_pendidikan_pekerjaan": "Pendidikan & Pekerjaan",
 }
 SCORE_DESCRIPTIONS = {
-    "skor_kondisi_hunian": "Kualitas fisik dan kelayakan tempat tinggal.",
-    "skor_kemampuan_dasar": "Pemenuhan kebutuhan dasar: pangan, kesehatan, energi rumah tangga, dan sandang.",
+    "skor_kondisi_hunian": "Kualitas fisik rumah dan fasilitas dasar hunian, termasuk konsumsi listrik.",
+    "skor_kemampuan_dasar": "Pemenuhan kebutuhan dasar: pangan, kesehatan, bahan bakar memasak, dan sandang.",
     "skor_aset_kendaraan": "Kepemilikan aset mobilitas atau kendaraan.",
-    "skor_pendidikan_pekerjaan": "Kapasitas ekonomi struktural: pekerjaan, pendidikan, pendidikan anak, dan listrik.",
+    "skor_pendidikan_pekerjaan": "Kapasitas pendidikan keluarga dan stabilitas pekerjaan.",
 }
 
 PILIHAN = {
@@ -427,17 +439,46 @@ def safe_float(v: Any, default: float = 0.0) -> float:
     except Exception:
         return default
 
+def read_metric_mean_csv(candidates: List[Path], metric_name: str) -> Optional[float]:
+    """Membaca file agregat evaluasi dengan format kolom: metric, mean."""
+    p = first_existing(candidates)
+    if p is None:
+        return None
+    try:
+        df = pd.read_csv(p)
+        if "metric" in df.columns and "mean" in df.columns:
+            hit = df[df["metric"].astype(str) == metric_name]
+            if not hit.empty:
+                return safe_float(hit.iloc[0]["mean"], float("nan"))
+    except Exception:
+        return None
+    return None
+
+def decision_reason(prob_layak: float, threshold_value: float, prediction: int) -> str:
+    """Keputusan mengikuti threshold, bukan sekadar probabilitas terbesar."""
+    sign = "≥" if prob_layak >= threshold_value else "<"
+    base = (
+        f"P(Layak) {prob_layak:.2%} {sign} threshold {threshold_value:.2f}. "
+        f"Keputusan sistem: {LABEL_INV[prediction]}."
+    )
+    if prediction == 0 and prob_layak > 0.50:
+        return (
+            base
+            + " Walaupun probabilitas Layak lebih besar dari Tidak Layak, nilainya belum melewati threshold kelayakan."
+        )
+    return base
+
 # ══════════════════════════════════════════════════════════════════════════════
 # SCORING FUNCTIONS
 # ══════════════════════════════════════════════════════════════════════════════
 
 def score_tempat(v):    return cs(v, {"milik sendiri": 0, "menyewa": 0.5, "menumpang": 1})
-def score_atap(v):      return cs(v, {"seng kualitas baik": 0, "genteng": 0, "asbes": 0.5, "seng kualitas rendah": 1, "rumbia": 1})
-def score_dinding(v):   return cs(v, {"tembok kualitas baik": 0, "tembok kualitas rendah": 0.5, "kayu": 1, "papan": 1, "bambu": 1})
-def score_dinding_all(v): return cs(v, {"beton": 0, "plester": 1, "papan": 1, "bambu": 1})
-def score_lantai(v):    return cs(v, {"keramik": 0, "semen": 1, "tanah": 1, "papan": 1})
-def score_bahan(v):     return cs(v, {"gas 12 kg": 0, "lpg 12 kg": 0, "gas 5 kg": 0.25, "gas 3 kg": 0.5, "minyak tanah": 0.75, "kayu bakar": 1}, 0.5)
-def score_tidak(v):     return cs(v, {"iya": 0, "ya": 0, "tidak": 1, "tdk": 1})
+def score_atap(v):      return cs(v, {"seng kualitas baik": 0, "seng kualitas rendah": 1})
+def score_dinding(v):   return cs(v, {"tembok kualitas baik": 0, "tembok kualitas rendah": 0.5, "kayu": 1})
+def score_dinding_all(v): return cs(v, {"beton": 0, "plester": 1})
+def score_lantai(v):    return cs(v, {"keramik": 0, "semen": 1})
+def score_bahan(v):     return cs(v, {"gas 3 kg": 0.5, "kayu bakar": 1}, 0.5)
+def score_tidak(v):     return cs(v, {"iya": 0, "tidak": 1})
 def score_makan(v):
     x = angka_dari_label(v, default=None)
     if x is None:
@@ -465,23 +506,24 @@ def score_jumlah(v):
     if x == 1:
         return 0.5
     return 0.0
-def score_kegunaan(v):  return cs(v, {"tidak punya kenderaan": 1, "tidak punya kendaraan": 1, "untuk bekerja": 0.5, "untuk mobilitas": 0})
+def score_kegunaan(v):  return cs(v, {"tidak punya kenderaan": 1, "untuk bekerja": 0.5, "untuk mobilitas": 0})
 def score_pendidikan(v): return cs(v, {"sd": 1, "smp": 0.667, "sma": 0.333, "smk": 0.333, "d3": 0, "s1": 0})
 def score_pekerjaan(v): return cs(v, {"pemulung": 1, "pekerja lepas": 1, "buruh": 0.667, "tukang": 0.667, "pengemudi": 0.667, "sektor agro": 0.667, "pekerja jasa": 0.333, "pedagang": 0.333, "keamanan": 0.333, "karyawan": 0, "mandor": 0})
 
 SCORE_COMPONENTS = {
     "skor_kondisi_hunian": [
         ("tempat tinggal",      score_tempat,      "milik sendiri=0, menyewa=0.5, menumpang=1"),
-        ("atap",                score_atap,        "seng kualitas baik/genteng=0, asbes=0.5, seng kualitas rendah/rumbia=1"),
-        ("dinding",             score_dinding,     "tembok baik=0, tembok rendah=0.5, kayu/papan/bambu=1"),
-        ("dinding keseluruhan", score_dinding_all, "beton=0, plester/papan/bambu=1"),
-        ("lantai",              score_lantai,      "keramik=0, semen/tanah/papan=1"),
+        ("atap",                score_atap,        "seng kualitas baik=0, seng kualitas rendah=1"),
+        ("dinding",             score_dinding,     "tembok baik=0, tembok rendah=0.5, kayu=1"),
+        ("dinding keseluruhan", score_dinding_all, "beton=0, plester=1"),
+        ("lantai",              score_lantai,      "keramik=0, semen=1"),
+        ("konsumsi listrik",    score_listrik,     "0-450=1, 451-900=0.5, >900=0"),
     ],
     "skor_kemampuan_dasar": [
         ("frekuensi makan per hari",      score_makan, "≤2 kali=1, 3 kali atau lebih=0"),
         ("mampu beli makan yang bergizi", score_tidak, "iya=0, tidak=1"),
         ("mampu berobat",                 score_tidak, "iya=0, tidak=1"),
-        ("bahan bakar memasak sehari hari", score_bahan, "gas 12 kg/lpg 12 kg=0, gas 5 kg=0.25, gas 3 kg=0.5, minyak tanah=0.75, kayu bakar=1"),
+        ("bahan bakar memasak sehari hari", score_bahan, "gas 3 kg=0.5, kayu bakar=1"),
         ("mampu beli baju 2x setahun",    score_tidak, "iya=0, tidak=1"),
     ],
     "skor_aset_kendaraan": [
@@ -494,7 +536,6 @@ SCORE_COMPONENTS = {
         ("pekerjaan",                score_pekerjaan,  "rentan tinggi=1, sedang=0.667/0.333, stabil=0"),
         ("pendidikan tertinggi",     score_pendidikan, "sd=1, smp=0.667, sma/smk=0.333, d3/s1=0"),
         ("mampu menyekolahkan anak", score_tidak,      "iya=0, tidak=1"),
-        ("konsumsi listrik",         score_listrik,    "0-450=1, 451-900=0.5, >900=0"),
     ],
 }
 
@@ -556,6 +597,15 @@ def load_model():
         return None
     m = CatBoostClassifier()
     m.load_model(str(p))
+
+    # Validasi ringan: model final harus memakai 4 skor dengan urutan yang sama.
+    try:
+        names = list(m.feature_names_)
+        if names and list(names) != SCORE_FEATURES:
+            return None
+    except Exception:
+        pass
+
     return m
 
 @st.cache_data(show_spinner=False)
@@ -627,6 +677,7 @@ def predict(X: pd.DataFrame) -> Dict[str, Any]:
             "model_available": False, "threshold": th,
             "prob_layak": prob, "prob_tidak": 1 - prob,
             "prediction": pred, "prediction_label": LABEL_INV[pred],
+            "decision_reason": decision_reason(prob, th, pred),
             "shap_df": fallback_shap(X),
         }
     prob = float(model.predict_proba(Pool(X[SCORE_FEATURES]))[:, 1][0])
@@ -635,82 +686,475 @@ def predict(X: pd.DataFrame) -> Dict[str, Any]:
         "model_available": True, "threshold": th,
         "prob_layak": prob, "prob_tidak": 1 - prob,
         "prediction": pred, "prediction_label": LABEL_INV[pred],
+        "decision_reason": decision_reason(prob, th, pred),
         "shap_df": local_shap(model, X),
     }
 
 # ══════════════════════════════════════════════════════════════════════════════
-# DATABASE (CSV)
+# DATABASE (EXCEL — 2 SHEETS: PEMOHON & ANALISIS)
+# ══════════════════════════════════════════════════════════════════════════════
+# Penyimpanan fisik:
+#   app_data/database_sktm.xlsx
+#
+# Sheet 1: pemohon
+#   Menyimpan identitas + seluruh data administrasi/form pemohon.
+#
+# Sheet 2: analisis
+#   Menyimpan hasil prediksi, probabilitas, threshold, 4 skor, detail skor,
+#   dan SHAP. Relasi: analisis.pemohon_id -> pemohon.pemohon_id.
+#
+# Catatan:
+# - UI aplikasi tetap memakai fungsi read_db(), row_by_id(), dan row_to_objects()
+#   seperti sebelumnya. Fungsi-fungsi tersebut sekarang membentuk VIEW gabungan
+#   dari dua sheet Excel agar bagian desain/UI lain tidak perlu diubah.
+# - Bila file Excel belum ada tetapi CSV lama masih ada, data lama dimigrasikan
+#   otomatis satu kali ke dua sheet Excel.
 # ══════════════════════════════════════════════════════════════════════════════
 
+PEMOHON_COLS = [
+    "pemohon_id",
+    "nama",
+    "nik",
+    "alamat",
+    "pekerjaan",
+    "gaji",
+    "gaji_untuk_makan",
+    "tempat_tinggal",
+    "atap",
+    "dinding",
+    "dinding_keseluruhan",
+    "lantai",
+    "konsumsi_listrik",
+    "mampu_berobat",
+    "pendidikan_tertinggi",
+    "mampu_menyekolahkan_anak",
+    "anggota_keluarga_penerima_beasiswa",
+    "frekuensi_makan_per_hari",
+    "mampu_beli_makan_yang_bergizi",
+    "punya_mobil",
+    "punya_motor",
+    "kegunaan_kenderaan",
+    "jumlah_kenderaan",
+    "mampu_beli_baju_2x_setahun",
+    "bahan_bakar_memasak_sehari_hari",
+    "created_at",
+    "updated_at",
+]
+
+ANALISIS_COLS = [
+    "analysis_id",
+    "pemohon_id",
+    "created_at",
+    "analysis_started_at",
+    "analysis_completed_at",
+    "score_processing_seconds",
+    "model_processing_seconds",
+    "database_processing_seconds",
+    "total_processing_seconds",
+    "hasil_prediksi",
+    "prob_layak",
+    "prob_tidak",
+    "threshold",
+    "status_pdf",
+    "skor_kondisi_hunian",
+    "skor_kemampuan_dasar",
+    "skor_aset_kendaraan",
+    "skor_pendidikan_pekerjaan",
+    "score_detail_json",
+    "shap_json",
+]
+
+# REVISI DOSEN: KOLOM NUMERIK PADA SHEET ANALISIS
+# Kolom-kolom ini harus selalu bertipe numerik. Konversi ini mencegah error
+# pandas ketika workbook lama memiliki sel kosong yang terbaca sebagai dtype str.
+ANALISIS_NUMERIC_COLS = [
+    "score_processing_seconds",
+    "model_processing_seconds",
+    "database_processing_seconds",
+    "total_processing_seconds",
+    "prob_layak",
+    "prob_tidak",
+    "threshold",
+    "skor_kondisi_hunian",
+    "skor_kemampuan_dasar",
+    "skor_aset_kendaraan",
+    "skor_pendidikan_pekerjaan",
+]
+
+# Struktur VIEW gabungan yang tetap dipakai oleh halaman Dashboard, Riwayat,
+# Detail Database, dialog detail, dan PDF. Ini bukan sheet ketiga.
 COLS = [
     "analysis_id", "created_at", "nama", "nik", "alamat",
+    "analysis_started_at", "analysis_completed_at",
+    "score_processing_seconds", "model_processing_seconds",
+    "database_processing_seconds", "total_processing_seconds",
     "hasil_prediksi", "prob_layak", "prob_tidak", "threshold", "status_pdf",
     *SCORE_FEATURES,
     "input_json", "score_detail_json", "shap_json",
 ]
 
-def init_db():
-    if not RIWAYAT_DB.exists():
-        pd.DataFrame(columns=COLS).to_csv(RIWAYAT_DB, index=False)
+# Mapping key form (yang memakai spasi) ke nama field Excel snake_case.
+INPUT_FIELD_TO_DB = {
+    "nama": "nama",
+    "nik": "nik",
+    "alamat": "alamat",
+    "pekerjaan": "pekerjaan",
+    "gaji": "gaji",
+    "gaji untuk makan": "gaji_untuk_makan",
+    "tempat tinggal": "tempat_tinggal",
+    "atap": "atap",
+    "dinding": "dinding",
+    "dinding keseluruhan": "dinding_keseluruhan",
+    "lantai": "lantai",
+    "konsumsi listrik": "konsumsi_listrik",
+    "mampu berobat": "mampu_berobat",
+    "pendidikan tertinggi": "pendidikan_tertinggi",
+    "mampu menyekolahkan anak": "mampu_menyekolahkan_anak",
+    "anggota keluarga penerima beasiswa": "anggota_keluarga_penerima_beasiswa",
+    "frekuensi makan per hari": "frekuensi_makan_per_hari",
+    "mampu beli makan yang bergizi": "mampu_beli_makan_yang_bergizi",
+    "punya mobil": "punya_mobil",
+    "punya motor": "punya_motor",
+    "kegunaan kenderaan": "kegunaan_kenderaan",
+    "jumlah kenderaan": "jumlah_kenderaan",
+    "mampu beli baju 2x setahun": "mampu_beli_baju_2x_setahun",
+    "bahan bakar memasak sehari hari": "bahan_bakar_memasak_sehari_hari",
+}
+
+
+def _empty_table(columns: List[str]) -> pd.DataFrame:
+    return pd.DataFrame(columns=columns)
+
+
+def _ensure_columns(df: pd.DataFrame, columns: List[str]) -> pd.DataFrame:
+    out = df.copy()
+    for col in columns:
+        if col not in out.columns:
+            out[col] = ""
+    return out[columns]
+
+
+def _safe_json_dict(value: Any) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    try:
+        parsed = json.loads(value)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _input_from_row(row: pd.Series) -> Dict[str, Any]:
+    """Membangun kembali format input form dari satu baris pemohon hasil merge."""
+    return {
+        form_key: row.get(db_col, "")
+        for form_key, db_col in INPUT_FIELD_TO_DB.items()
+    }
+
+
+def _write_excel_database(pemohon_df: pd.DataFrame, analisis_df: pd.DataFrame) -> None:
+    """Menulis dua tabel ke satu workbook Excel secara atomik."""
+    pemohon_df = _ensure_columns(pemohon_df, PEMOHON_COLS)
+    analisis_df = _ensure_columns(analisis_df, ANALISIS_COLS)
+
+    temp_path = DATABASE_XLSX.with_name(DATABASE_XLSX.stem + "_tmp.xlsx")
+    try:
+        with pd.ExcelWriter(temp_path, engine="openpyxl", mode="w") as writer:
+            pemohon_df.to_excel(writer, sheet_name="pemohon", index=False)
+            analisis_df.to_excel(writer, sheet_name="analisis", index=False)
+        temp_path.replace(DATABASE_XLSX)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except Exception:
+                pass
+
+
+def _read_excel_tables() -> Tuple[pd.DataFrame, pd.DataFrame]:
+    init_db()
+
+    try:
+        pemohon_df = pd.read_excel(
+            DATABASE_XLSX,
+            sheet_name="pemohon",
+            dtype=str,
+            keep_default_na=False,
+        )
+    except Exception:
+        pemohon_df = _empty_table(PEMOHON_COLS)
+
+    try:
+        analisis_df = pd.read_excel(
+            DATABASE_XLSX,
+            sheet_name="analisis",
+            keep_default_na=False,
+        )
+    except Exception:
+        analisis_df = _empty_table(ANALISIS_COLS)
+
+    pemohon_df = _ensure_columns(pemohon_df, PEMOHON_COLS)
+    analisis_df = _ensure_columns(analisis_df, ANALISIS_COLS)
+
+    # ID harus selalu diperlakukan sebagai string.
+    pemohon_df["pemohon_id"] = pemohon_df["pemohon_id"].astype(str)
+    pemohon_df["nik"] = pemohon_df["nik"].astype(str)
+    analisis_df["analysis_id"] = analisis_df["analysis_id"].astype(str)
+    analisis_df["pemohon_id"] = analisis_df["pemohon_id"].astype(str)
+
+    # REVISI DOSEN: PASTIKAN KOLOM WAKTU DAN HASIL NUMERIK BUKAN STRING
+    # Workbook lama dapat memiliki kolom kosong yang dibaca pandas sebagai
+    # string/ArrowStringArray. Ketika nilai float dimasukkan, hal itu memicu
+    # TypeError. pd.to_numeric mengubah kolom tersebut menjadi tipe numerik.
+    for col in ANALISIS_NUMERIC_COLS:
+        analisis_df[col] = pd.to_numeric(analisis_df[col], errors="coerce")
+
+    return pemohon_df, analisis_df
+
+
+def _pemohon_values_from_input(inp: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        db_col: inp.get(form_key, "")
+        for form_key, db_col in INPUT_FIELD_TO_DB.items()
+    }
+
+
+def _upsert_pemohon(
+    pemohon_df: pd.DataFrame,
+    inp: Dict[str, Any],
+    now: str,
+) -> Tuple[pd.DataFrame, str]:
+    """
+    Satu NIK merepresentasikan satu pemohon.
+    - NIK sudah ada: data pemohon diperbarui, pemohon_id tetap.
+    - NIK baru: dibuat pemohon_id baru.
+    """
+    df = _ensure_columns(pemohon_df, PEMOHON_COLS)
+    nik = str(inp.get("nik", "")).strip()
+    values = _pemohon_values_from_input(inp)
+
+    matches = df.index[df["nik"].astype(str).str.strip() == nik].tolist() if nik else []
+
+    if matches:
+        idx = matches[0]
+        pemohon_id = str(df.at[idx, "pemohon_id"])
+        for col, value in values.items():
+            df.at[idx, col] = value
+        df.at[idx, "updated_at"] = now
+        return df, pemohon_id
+
+    pemohon_id = "PMH-" + uuid.uuid4().hex[:8].upper()
+    row = {col: "" for col in PEMOHON_COLS}
+    row.update(values)
+    row.update({
+        "pemohon_id": pemohon_id,
+        "created_at": now,
+        "updated_at": now,
+    })
+    df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+    return df, pemohon_id
+
+
+def _migrate_legacy_csv() -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Migrasi otomatis CSV riwayat lama ke dua tabel Excel bila diperlukan."""
+    pemohon_df = _empty_table(PEMOHON_COLS)
+    analisis_df = _empty_table(ANALISIS_COLS)
+
+    if not LEGACY_RIWAYAT_CSV.exists():
+        return pemohon_df, analisis_df
+
+    try:
+        legacy = pd.read_csv(LEGACY_RIWAYAT_CSV, dtype={"nik": str}, keep_default_na=False)
+    except Exception:
+        return pemohon_df, analisis_df
+
+    for _, old in legacy.iterrows():
+        inp = _safe_json_dict(old.get("input_json", ""))
+
+        # Fallback identitas untuk CSV versi lama yang menyimpan identitas di kolom utama.
+        inp.setdefault("nama", old.get("nama", old.get("nama pemohon", "")))
+        inp.setdefault("nik", old.get("nik", ""))
+        inp.setdefault("alamat", old.get("alamat", ""))
+
+        created_at = str(old.get("created_at", old.get("tanggal_analisis", ""))).strip()
+        if not created_at:
+            created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        pemohon_df, pemohon_id = _upsert_pemohon(pemohon_df, inp, created_at)
+
+        analysis_id = str(old.get("analysis_id", "")).strip() or str(uuid.uuid4())[:8]
+        arow = {
+            "analysis_id": analysis_id,
+            "pemohon_id": pemohon_id,
+            "created_at": created_at,
+            "analysis_started_at": old.get("analysis_started_at", created_at),
+            "analysis_completed_at": old.get("analysis_completed_at", created_at),
+            "score_processing_seconds": old.get("score_processing_seconds", ""),
+            "model_processing_seconds": old.get("model_processing_seconds", ""),
+            "database_processing_seconds": old.get("database_processing_seconds", ""),
+            "total_processing_seconds": old.get("total_processing_seconds", ""),
+            "hasil_prediksi": old.get("hasil_prediksi", ""),
+            "prob_layak": old.get("prob_layak", ""),
+            "prob_tidak": old.get("prob_tidak", old.get("prob_tidak_layak", "")),
+            "threshold": old.get("threshold", ""),
+            "status_pdf": old.get("status_pdf", "Belum dicetak"),
+            "skor_kondisi_hunian": old.get("skor_kondisi_hunian", ""),
+            "skor_kemampuan_dasar": old.get("skor_kemampuan_dasar", ""),
+            "skor_aset_kendaraan": old.get("skor_aset_kendaraan", ""),
+            "skor_pendidikan_pekerjaan": old.get("skor_pendidikan_pekerjaan", ""),
+            "score_detail_json": old.get("score_detail_json", "[]"),
+            "shap_json": old.get("shap_json", "[]"),
+        }
+        analisis_df = pd.concat([analisis_df, pd.DataFrame([arow])], ignore_index=True)
+
+    return (
+        _ensure_columns(pemohon_df, PEMOHON_COLS),
+        _ensure_columns(analisis_df, ANALISIS_COLS),
+    )
+
+
+def init_db() -> None:
+    """Membuat workbook Excel dengan dua sheet bila belum tersedia."""
+    if DATABASE_XLSX.exists():
+        return
+
+    pemohon_df, analisis_df = _migrate_legacy_csv()
+    _write_excel_database(pemohon_df, analisis_df)
+
 
 def read_db() -> pd.DataFrame:
-    init_db()
-    try:
-        df = pd.read_csv(RIWAYAT_DB)
-    except Exception:
-        df = pd.DataFrame(columns=COLS)
+    """
+    Membaca dua sheet Excel lalu menghasilkan VIEW gabungan untuk kebutuhan UI.
+    VIEW ini hanya DataFrame di memori, bukan sheet/tabel ketiga.
+    """
+    pemohon_df, analisis_df = _read_excel_tables()
 
-    # Migrasi ringan dari versi lama agar data lama tidak hilang cuma karena nama kolom berubah.
-    if "nama" not in df.columns and "nama pemohon" in df.columns:
-        df["nama"] = df["nama pemohon"]
-    if "created_at" not in df.columns and "tanggal_analisis" in df.columns:
-        df["created_at"] = df["tanggal_analisis"]
+    if analisis_df.empty:
+        return pd.DataFrame(columns=COLS)
 
-    for c in COLS:
-        if c not in df.columns:
-            df[c] = ""
-    return df[COLS]
+    merged = analisis_df.merge(
+        pemohon_df,
+        on="pemohon_id",
+        how="left",
+        suffixes=("", "_pemohon"),
+    )
 
-def write_db(df: pd.DataFrame):
-    for c in COLS:
-        if c not in df.columns:
-            df[c] = ""
-    df[COLS].to_csv(RIWAYAT_DB, index=False)
+    # input_json dibuat secara dinamis agar UI lama tetap berjalan tanpa
+    # menyimpan data pemohon dua kali di sheet analisis.
+    merged["input_json"] = merged.apply(
+        lambda row: json.dumps(_input_from_row(row), ensure_ascii=False),
+        axis=1,
+    )
 
-def save_analysis(inp, X, detail, result) -> str:
-    df  = read_db()
+    # Pastikan kolom VIEW yang dibutuhkan UI tersedia.
+    for col in COLS:
+        if col not in merged.columns:
+            merged[col] = ""
+
+    return merged[COLS]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# REVISI DOSEN: PENYIMPANAN WAKTU KOMPUTASI DATA BARU
+# Field waktu yang disimpan pada sheet "analisis":
+# - analysis_started_at: timestamp ketika proses analisis dimulai.
+# - analysis_completed_at: timestamp ketika hasil selesai diproses dan disimpan.
+# - score_processing_seconds: waktu pembentukan empat skor komposit.
+# - model_processing_seconds: waktu prediksi CatBoost sekaligus SHAP lokal.
+# - database_processing_seconds: waktu penyimpanan awal ke file Excel.
+# - total_processing_seconds: total proses dari data mulai dihitung sampai hasil
+#   pertama kali berhasil disimpan ke Excel.
+# Pengukuran menggunakan time.perf_counter() karena lebih presisi untuk runtime.
+# ══════════════════════════════════════════════════════════════════════════════
+
+def save_analysis(
+    inp,
+    X,
+    detail,
+    result,
+    timing: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Menyimpan dua tabel Excel sekaligus metadata waktu komputasi analisis."""
+    timing = timing or {}
+    pemohon_df, analisis_df = _read_excel_tables()
+
+    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    started_at = str(timing.get("analysis_started_at", created_at))
+    score_seconds = safe_float(timing.get("score_processing_seconds"), 0.0)
+    model_seconds = safe_float(timing.get("model_processing_seconds"), 0.0)
+
+    pemohon_df, pemohon_id = _upsert_pemohon(pemohon_df, inp, created_at)
+
     aid = str(uuid.uuid4())[:8]
     row = {
-        "analysis_id":      aid,
-        "created_at":       datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "nama":             inp.get("nama", ""),
-        "nik":              inp.get("nik", ""),
-        "alamat":           inp.get("alamat", ""),
-        "hasil_prediksi":   result["prediction_label"],
-        "prob_layak":       result["prob_layak"],
-        "prob_tidak":       result["prob_tidak"],
-        "threshold":        result["threshold"],
-        "status_pdf":       "Belum dicetak",
-        "input_json":       json.dumps(inp, ensure_ascii=False),
+        "analysis_id": aid,
+        "pemohon_id": pemohon_id,
+        "created_at": created_at,
+        "analysis_started_at": started_at,
+        "analysis_completed_at": "",
+        "score_processing_seconds": score_seconds,
+        "model_processing_seconds": model_seconds,
+        "database_processing_seconds": np.nan,
+        "total_processing_seconds": np.nan,
+        "hasil_prediksi": result["prediction_label"],
+        "prob_layak": result["prob_layak"],
+        "prob_tidak": result["prob_tidak"],
+        "threshold": result["threshold"],
+        "status_pdf": "Belum dicetak",
+        "skor_kondisi_hunian": float(X["skor_kondisi_hunian"].iloc[0]),
+        "skor_kemampuan_dasar": float(X["skor_kemampuan_dasar"].iloc[0]),
+        "skor_aset_kendaraan": float(X["skor_aset_kendaraan"].iloc[0]),
+        "skor_pendidikan_pekerjaan": float(X["skor_pendidikan_pekerjaan"].iloc[0]),
         "score_detail_json": detail.to_json(orient="records", force_ascii=False),
-        "shap_json":        result["shap_df"].to_json(orient="records", force_ascii=False),
+        "shap_json": result["shap_df"].to_json(orient="records", force_ascii=False),
     }
-    for sf in SCORE_FEATURES:
-        row[sf] = float(X[sf].iloc[0])
-    df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
-    write_db(df)
-    return aid
+
+    analisis_df = pd.concat([analisis_df, pd.DataFrame([row])], ignore_index=True)
+
+    # Ukur durasi penyimpanan utama ke workbook Excel.
+    database_start = time.perf_counter()
+    _write_excel_database(pemohon_df, analisis_df)
+    database_seconds = time.perf_counter() - database_start
+
+    completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    total_start_counter = timing.get("_total_start_counter")
+    if total_start_counter is not None:
+        total_seconds = time.perf_counter() - float(total_start_counter)
+    else:
+        total_seconds = score_seconds + model_seconds + database_seconds
+
+    # Simpan hasil pengukuran ke baris analisis agar dapat dilihat kembali
+    # melalui halaman Riwayat Analisis maupun Detail Database.
+    mask = analisis_df["analysis_id"].astype(str) == str(aid)
+    analisis_df.loc[mask, "analysis_completed_at"] = completed_at
+    analisis_df.loc[mask, "database_processing_seconds"] = database_seconds
+    analisis_df.loc[mask, "total_processing_seconds"] = total_seconds
+    _write_excel_database(pemohon_df, analisis_df)
+
+    final_timing = {
+        "analysis_started_at": started_at,
+        "analysis_completed_at": completed_at,
+        "score_processing_seconds": score_seconds,
+        "model_processing_seconds": model_seconds,
+        "database_processing_seconds": database_seconds,
+        "total_processing_seconds": total_seconds,
+    }
+    return aid, final_timing
+
 
 def update_pdf_status(aid: str):
-    df = read_db()
-    df.loc[df["analysis_id"].astype(str) == str(aid), "status_pdf"] = "Sudah dicetak"
-    write_db(df)
+    pemohon_df, analisis_df = _read_excel_tables()
+    mask = analisis_df["analysis_id"].astype(str) == str(aid)
+    analisis_df.loc[mask, "status_pdf"] = "Sudah dicetak"
+    _write_excel_database(pemohon_df, analisis_df)
 
 
 def delete_analysis(aid: str):
-    df = read_db()
-    df = df[df["analysis_id"].astype(str) != str(aid)].reset_index(drop=True)
-    write_db(df)
+    pemohon_df, analisis_df = _read_excel_tables()
+    analisis_df = analisis_df[
+        analisis_df["analysis_id"].astype(str) != str(aid)
+    ].reset_index(drop=True)
+    _write_excel_database(pemohon_df, analisis_df)
 
     # Bersihkan state detail yang sedang terbuka.
     for key in list(st.session_state.keys()):
@@ -719,10 +1163,12 @@ def delete_analysis(aid: str):
     if "last" in st.session_state and st.session_state["last"].get("aid") == aid:
         del st.session_state["last"]
 
+
 def row_by_id(aid: str) -> Optional[pd.Series]:
-    df  = read_db()
+    df = read_db()
     hit = df[df["analysis_id"].astype(str) == str(aid)]
     return None if hit.empty else hit.iloc[0]
+
 
 def parse_records(value) -> pd.DataFrame:
     try:
@@ -730,109 +1176,244 @@ def parse_records(value) -> pd.DataFrame:
     except Exception:
         return pd.DataFrame()
 
+
 def row_to_objects(row: pd.Series):
-    inp    = json.loads(row["input_json"])
-    X      = pd.DataFrame([{sf: float(row[sf]) for sf in SCORE_FEATURES}])[SCORE_FEATURES]
+    inp = json.loads(row["input_json"])
+    X = pd.DataFrame([
+        {sf: float(row[sf]) for sf in SCORE_FEATURES}
+    ])[SCORE_FEATURES]
     detail = parse_records(row["score_detail_json"])
-    shap   = parse_records(row["shap_json"])
-    res    = {
-        "prediction_label": row["hasil_prediksi"],
-        "prob_layak":       float(row["prob_layak"]),
-        "prob_tidak":       float(row["prob_tidak"]),
-        "threshold":        float(row["threshold"]),
-        "shap_df":          shap,
-        "model_available":  True,
+    shap = parse_records(row["shap_json"])
+    prob_l = float(row["prob_layak"])
+    th = float(row["threshold"])
+    pred_label = row["hasil_prediksi"]
+    pred_int = 1 if str(pred_label).lower() == "layak" else 0
+    res = {
+        "prediction_label": pred_label,
+        "prob_layak": prob_l,
+        "prob_tidak": float(row["prob_tidak"]),
+        "threshold": th,
+        "decision_reason": decision_reason(prob_l, th, pred_int),
+        "shap_df": shap,
+        "model_available": True,
+        "analysis_started_at": row.get("analysis_started_at", ""),
+        "analysis_completed_at": row.get("analysis_completed_at", ""),
+        "score_processing_seconds": safe_float(row.get("score_processing_seconds"), 0.0),
+        "model_processing_seconds": safe_float(row.get("model_processing_seconds"), 0.0),
+        "database_processing_seconds": safe_float(row.get("database_processing_seconds"), 0.0),
+        "total_processing_seconds": safe_float(row.get("total_processing_seconds"), 0.0),
     }
     return inp, X, detail, res
 
-# ══════════════════════════════════════════════════════════════════════════════
 # PDF
 # ══════════════════════════════════════════════════════════════════════════════
 
 def create_pdf(inp, X, result) -> bytes:
     if not REPORTLAB_AVAILABLE:
         return b""
-    buf  = BytesIO()
-    doc  = SimpleDocTemplate(buf, pagesize=A4,
-                             rightMargin=2*cm, leftMargin=2*cm,
-                             topMargin=2*cm,  bottomMargin=2*cm)
+
+    def format_tanggal_indonesia(dt: datetime) -> str:
+        bulan = [
+            "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+            "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+        ]
+        return f"{dt.day} {bulan[dt.month - 1]} {dt.year}"
+
+    def first_existing_logo() -> Optional[Path]:
+        candidates = [
+            BASE_DIR / "assets" / "logo_pemko_medan.png",
+            BASE_DIR / "assets" / "logo_medan.png",
+            BASE_DIR / "assets" / "logo_dinsos.png",
+            BASE_DIR / "logo_pemko_medan.png",
+            BASE_DIR / "logo_medan.png",
+            BASE_DIR / "logo_dinsos.png",
+        ]
+        for logo_path in candidates:
+            try:
+                if logo_path.exists():
+                    return logo_path
+            except Exception:
+                pass
+        return None
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        rightMargin=1.8 * cm,
+        leftMargin=1.8 * cm,
+        topMargin=1.2 * cm,
+        bottomMargin=1.5 * cm,
+    )
+
     styles = getSampleStyleSheet()
-    title  = ParagraphStyle("T", parent=styles["Title"],
-                            alignment=1, fontSize=15, leading=19, spaceAfter=12)
-    small  = ParagraphStyle("S", parent=styles["Normal"],
-                            fontSize=8.5, leading=12, textColor=colors.HexColor("#475569"))
-    story  = [
-        Paragraph("DRAFT SURAT KETERANGAN TIDAK MAMPU", title),
-        Paragraph("Sistem Rekomendasi Kelayakan SKTM", styles["Normal"]),
-        Spacer(1, .35*cm),
+    style_header_small = ParagraphStyle(
+        "HeaderSmall",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9.2,
+        leading=11,
+        alignment=TA_CENTER,
+    )
+    style_header_big = ParagraphStyle(
+        "HeaderBig",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=15,
+        leading=17,
+        alignment=TA_CENTER,
+    )
+    style_title = ParagraphStyle(
+        "TitleSKTM",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=12,
+        leading=14,
+        alignment=TA_CENTER,
+        spaceAfter=2,
+    )
+    style_body = ParagraphStyle(
+        "BodySKTM",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=10.2,
+        leading=14.2,
+        alignment=TA_JUSTIFY,
+    )
+    style_body_left = ParagraphStyle(
+        "BodyLeftSKTM",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=10.2,
+        leading=14.2,
+        alignment=0,
+    )
+    style_small = ParagraphStyle(
+        "SmallSKTM",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8,
+        leading=10,
+        textColor=colors.HexColor("#475569"),
+    )
+
+    story = []
+
+    # Kop surat mengikuti gambaran template asli, tetapi tanpa nomor surat dan tanpa data orang tua.
+    logo_path = first_existing_logo()
+    if logo_path is not None:
+        logo_cell = Image(str(logo_path), width=2.1 * cm, height=2.3 * cm)
+    else:
+        logo_cell = Paragraph("", style_header_small)
+
+    header_text = [
+        Paragraph("PEMERINTAH KOTA MEDAN", style_header_small),
+        Paragraph("DINAS SOSIAL", style_header_big),
+        Paragraph("Jalan Pinang Baris No. 114, Medan Sunggal, Medan, Sumatera Utara 20127", style_header_small),
+        Paragraph("Laman www.dinsos.medan.go.id, Pos-el dinsos@medan.go.id", style_header_small),
     ]
-    ident = [
-        ["Nama",          ":", inp.get("nama", "-")],
-        ["NIK",           ":", inp.get("nik", "-")],
-        ["Alamat",        ":", inp.get("alamat", "-")],
-        ["Tanggal Cetak", ":", datetime.now().strftime("%d-%m-%Y")],
-    ]
-    t1 = Table(ident, colWidths=[4*cm, .4*cm, 10.5*cm])
-    t1.setStyle(TableStyle([
-        ("FONTNAME",     (0,0), (-1,-1), "Helvetica"),
-        ("FONTSIZE",     (0,0), (-1,-1), 10),
-        ("VALIGN",       (0,0), (-1,-1), "TOP"),
-        ("BOTTOMPADDING",(0,0), (-1,-1), 6),
+    header_tbl = Table([[logo_cell, header_text]], colWidths=[2.7 * cm, 13.3 * cm])
+    header_tbl.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (0, 0), (0, 0), "CENTER"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
-    story += [t1, Spacer(1, .45*cm), Paragraph("Hasil Rekomendasi Sistem", styles["Heading3"])]
-    hasil = [
-        ["Hasil Prediksi",        result.get("prediction_label", "-")],
-        ["Probabilitas Layak",    f"{float(result.get('prob_layak', 0)):.2%}"],
-        ["Probabilitas Tidak Layak", f"{float(result.get('prob_tidak', 0)):.2%}"],
-        ["Threshold",             f"{float(result.get('threshold', DEFAULT_THRESHOLD)):.2f}"],
-    ]
-    t2 = Table(hasil, colWidths=[6.2*cm, 7.8*cm])
-    t2.setStyle(TableStyle([
-        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#dcfce7")),
-        ("BOX",        (0,0), (-1,-1), .7, colors.HexColor("#94a3b8")),
-        ("INNERGRID",  (0,0), (-1,-1), .5, colors.HexColor("#cbd5e1")),
-        ("FONTNAME",   (0,0), (0,-1),  "Helvetica-Bold"),
-        ("FONTSIZE",   (0,0), (-1,-1), 10),
-        ("PADDING",    (0,0), (-1,-1), 8),
+    story.append(header_tbl)
+
+    line_tbl = Table([[""]], colWidths=[16 * cm])
+    line_tbl.setStyle(TableStyle([
+        ("LINEBELOW", (0, 0), (-1, 0), 1.3, colors.black),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
-    story += [t2, Spacer(1, .45*cm), Paragraph("Ringkasan Skor Komposit", styles["Heading3"])]
-    sr = [["Skor", "Nilai"]] + [
-        [SCORE_TITLES[sf], f"{float(X[sf].iloc[0]):.2f}"]
-        for sf in SCORE_FEATURES
+    story.append(line_tbl)
+    story.append(Spacer(1, 0.2 * cm))
+
+    story.append(Paragraph("<u>SURAT KETERANGAN</u>", style_title))
+    story.append(Spacer(1, 0.35 * cm))
+
+    story.append(Paragraph(
+        "Yang bertanda tangan di bawah ini menerangkan bahwa berdasarkan data administrasi "
+        "pemohon dan hasil analisis sistem rekomendasi kelayakan Surat Keterangan Tidak "
+        "Mampu (SKTM), pemohon dengan identitas sebagai berikut:",
+        style_body,
+    ))
+    story.append(Spacer(1, 0.25 * cm))
+
+    biodata = [
+        ["Nama", ":", str(inp.get("nama", "-") or "-")],
+        ["Nomor Induk Kependudukan", ":", str(inp.get("nik", "-") or "-")],
+        ["Pekerjaan", ":", str(inp.get("pekerjaan", "-") or "-")],
+        ["Alamat", ":", str(inp.get("alamat", "-") or "-")],
     ]
-    t3 = Table(sr, colWidths=[7*cm, 7*cm])
-    t3.setStyle(TableStyle([
-        ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#e2e8f0")),
-        ("BOX",        (0,0), (-1,-1), .7, colors.HexColor("#94a3b8")),
-        ("INNERGRID",  (0,0), (-1,-1), .5, colors.HexColor("#cbd5e1")),
-        ("FONTNAME",   (0,0), (-1,0),  "Helvetica-Bold"),
-        ("FONTNAME",   (0,1), (0,-1),  "Helvetica-Bold"),
-        ("FONTSIZE",   (0,0), (-1,-1), 10),
-        ("PADDING",    (0,0), (-1,-1), 8),
+    bio_tbl = Table(biodata, colWidths=[5.2 * cm, 0.4 * cm, 10.4 * cm])
+    bio_tbl.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 0), (-1, -1), 10.2),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
-    story += [
-        t3,
-        Spacer(1, .45*cm),
-        Paragraph(
-            "Catatan: Draft ini merupakan rekomendasi pendukung keputusan. "
-            "Keputusan akhir dan verifikasi lapangan tetap berada pada petugas berwenang.",
-            small,
-        ),
-        Spacer(1, 1.2*cm),
-    ]
-    sign = [
-        ["Petugas", "", "Mengetahui"],
-        ["", "", ""],
-        ["", "", ""],
-        ["(____________________)", "", "(____________________)"],
-    ]
-    t4 = Table(sign, colWidths=[6*cm, 2*cm, 6*cm])
-    t4.setStyle(TableStyle([
-        ("ALIGN",       (0,0), (-1,-1), "CENTER"),
-        ("FONTSIZE",    (0,0), (-1,-1), 10),
-        ("BOTTOMPADDING",(0,1), (-1,2), 28),
+    story.append(bio_tbl)
+    story.append(Spacer(1, 0.3 * cm))
+
+    hasil_label = str(result.get("prediction_label", "-") or "-")
+    prob_layak = float(result.get("prob_layak", 0)) * 100
+    threshold_value = float(result.get("threshold", DEFAULT_THRESHOLD))
+
+    story.append(Paragraph(
+        f"Berdasarkan hasil analisis sistem, pemohon tersebut memperoleh rekomendasi "
+        f"<b>{hasil_label.upper()}</b> dalam proses kelayakan penerbitan Surat Keterangan "
+        f"Tidak Mampu (SKTM), dengan probabilitas kelayakan sebesar <b>{prob_layak:.2f}%</b> "
+        f"dan threshold keputusan sebesar <b>{threshold_value:.2f}</b>.",
+        style_body,
+    ))
+    story.append(Spacer(1, 0.25 * cm))
+
+    story.append(Paragraph(
+        "Surat keterangan ini dibuat sebagai draft administrasi untuk membantu proses "
+        "verifikasi dan pertimbangan awal. Keputusan akhir tetap berada pada petugas "
+        "atau pejabat berwenang setelah dilakukan pemeriksaan lanjutan sesuai ketentuan "
+        "yang berlaku.",
+        style_body,
+    ))
+    story.append(Spacer(1, 0.25 * cm))
+
+    story.append(Paragraph(
+        "Demikian surat keterangan ini dibuat untuk dapat dipergunakan seperlunya.",
+        style_body_left,
+    ))
+    story.append(Spacer(1, 1.1 * cm))
+
+    tanggal = format_tanggal_indonesia(datetime.now())
+    sign_tbl = Table([
+        ["", f"Medan, {tanggal}"],
+        ["", "Mengetahui,"],
+        ["", "Petugas / Pejabat Berwenang"],
+        ["", ""],
+        ["", ""],
+        ["", ""],
+        ["", "(__________________________)"],
+    ], colWidths=[8.2 * cm, 7.8 * cm])
+    sign_tbl.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 0), (-1, -1), 10.2),
+        ("ALIGN", (1, 0), (1, -1), "LEFT"),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BOTTOMPADDING", (0, 3), (-1, 5), 12),
     ]))
-    story.append(t4)
+    story.append(sign_tbl)
+
+    story.append(Spacer(1, 0.35 * cm))
+    story.append(Paragraph(
+        "",
+        style_small,
+    ))
+
     doc.build(story)
     data = buf.getvalue()
     buf.close()
@@ -843,20 +1424,56 @@ def create_pdf(inp, X, result) -> bytes:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def metrics_load():
-    """Mengambil hasil pengujian model sebagai angka numerik agar bisa dipakai di dashboard dan ringkasan."""
+    """Metrik utama dashboard mengikuti evaluasi final model, bukan ablation/robustness."""
     fallback = {
-        "source": "Fallback",
-        "accuracy": 0.930,
-        "f1_tidak": 0.811,
-        "roc_auc": 0.879,
-        "kfold_accuracy": None,
-        "kfold_f1_tidak": None,
-        "kfold_roc_auc": None,
-        "multi_accuracy": 0.930,
-        "multi_f1_tidak": 0.811,
-        "multi_roc_auc": 0.879,
+        "source": "Fallback Evaluasi Final",
+        "accuracy": 0.9368,
+        "f1_tidak": 0.8421,
+        "roc_auc": 0.9796,
+        "kfold_accuracy": 0.9767,
+        "kfold_f1_tidak": 0.9339,
+        "kfold_roc_auc": 0.9807,
+        "multi_accuracy": 0.9740,
+        "multi_f1_tidak": 0.9268,
+        "multi_roc_auc": 0.9890,
     }
 
+    # Prioritas 1: hasil evaluasi final test set yang sama dengan training/evaluasi model final.
+    p = first_existing(EVALUASI_CANDIDATES)
+    if p:
+        try:
+            df = pd.read_csv(p)
+            test_rows = df[
+                (df.get("split", "").astype(str).str.lower() == "test")
+                & (df.get("prediction_mode", "").astype(str).str.contains("tuned", case=False, na=False))
+            ]
+            if not test_rows.empty:
+                r = test_rows.iloc[0]
+
+                k_acc = read_metric_mean_csv(KFOLD_EVALUASI_CANDIDATES, "accuracy")
+                k_f1 = read_metric_mean_csv(KFOLD_EVALUASI_CANDIDATES, "f1_tidak")
+                k_auc = read_metric_mean_csv(KFOLD_EVALUASI_CANDIDATES, "roc_auc")
+
+                m_acc = read_metric_mean_csv(MULTI_EVALUASI_CANDIDATES, "accuracy")
+                m_f1 = read_metric_mean_csv(MULTI_EVALUASI_CANDIDATES, "f1_tidak")
+                m_auc = read_metric_mean_csv(MULTI_EVALUASI_CANDIDATES, "roc_auc")
+
+                return {
+                    "source": "Evaluasi Final Model",
+                    "accuracy": safe_float(r.get("accuracy"), fallback["accuracy"]),
+                    "f1_tidak": safe_float(r.get("f1_tidak"), fallback["f1_tidak"]),
+                    "roc_auc": safe_float(r.get("roc_auc"), fallback["roc_auc"]),
+                    "kfold_accuracy": k_acc if k_acc is not None else fallback["kfold_accuracy"],
+                    "kfold_f1_tidak": k_f1 if k_f1 is not None else fallback["kfold_f1_tidak"],
+                    "kfold_roc_auc": k_auc if k_auc is not None else fallback["kfold_roc_auc"],
+                    "multi_accuracy": m_acc if m_acc is not None else fallback["multi_accuracy"],
+                    "multi_f1_tidak": m_f1 if m_f1 is not None else fallback["multi_f1_tidak"],
+                    "multi_roc_auc": m_auc if m_auc is not None else fallback["multi_roc_auc"],
+                }
+        except Exception:
+            pass
+
+    # Prioritas 2: ablation full model, hanya sebagai fallback kalau evaluasi belum ada.
     p = first_existing(ABLATION_CANDIDATES)
     if p:
         try:
@@ -869,51 +1486,72 @@ def metrics_load():
                     "accuracy": safe_float(r.get("multi_test_accuracy_mean"), fallback["accuracy"]),
                     "f1_tidak": safe_float(r.get("multi_test_f1_tidak_mean"), fallback["f1_tidak"]),
                     "roc_auc": safe_float(r.get("multi_test_roc_auc_mean"), fallback["roc_auc"]),
-                    "kfold_accuracy": safe_float(r.get("kfold_test_accuracy_mean"), float("nan")),
-                    "kfold_f1_tidak": safe_float(r.get("kfold_test_f1_tidak_mean"), float("nan")),
-                    "kfold_roc_auc": safe_float(r.get("kfold_test_roc_auc_mean"), float("nan")),
-                    "multi_accuracy": safe_float(r.get("multi_test_accuracy_mean"), float("nan")),
-                    "multi_f1_tidak": safe_float(r.get("multi_test_f1_tidak_mean"), float("nan")),
-                    "multi_roc_auc": safe_float(r.get("multi_test_roc_auc_mean"), float("nan")),
+                    "kfold_accuracy": safe_float(r.get("kfold_test_accuracy_mean"), fallback["kfold_accuracy"]),
+                    "kfold_f1_tidak": safe_float(r.get("kfold_test_f1_tidak_mean"), fallback["kfold_f1_tidak"]),
+                    "kfold_roc_auc": safe_float(r.get("kfold_test_roc_auc_mean"), fallback["kfold_roc_auc"]),
+                    "multi_accuracy": safe_float(r.get("multi_test_accuracy_mean"), fallback["multi_accuracy"]),
+                    "multi_f1_tidak": safe_float(r.get("multi_test_f1_tidak_mean"), fallback["multi_f1_tidak"]),
+                    "multi_roc_auc": safe_float(r.get("multi_test_roc_auc_mean"), fallback["multi_roc_auc"]),
                 }
-        except Exception:
-            pass
-
-    p = first_existing(ROBUSTNESS_CANDIDATES)
-    if p:
-        try:
-            df = pd.read_csv(p)
-            r = df.iloc[-1]
-            return {
-                "source": "Robustness Test",
-                "accuracy": safe_float(r.get("accuracy_mean"), fallback["accuracy"]),
-                "f1_tidak": safe_float(r.get("f1_tidak_mean"), fallback["f1_tidak"]),
-                "roc_auc": safe_float(r.get("roc_auc_mean"), fallback["roc_auc"]),
-                "kfold_accuracy": None,
-                "kfold_f1_tidak": None,
-                "kfold_roc_auc": None,
-                "multi_accuracy": safe_float(r.get("accuracy_mean"), float("nan")),
-                "multi_f1_tidak": safe_float(r.get("f1_tidak_mean"), float("nan")),
-                "multi_roc_auc": safe_float(r.get("roc_auc_mean"), float("nan")),
-            }
         except Exception:
             pass
 
     return fallback
 
 def importance_load():
+    # Prioritas 1: SHAP global, karena dashboard menampilkan kontribusi prediksi.
     p = first_existing(SHAP_IMPORTANCE_CANDIDATES)
     if p:
         try:
             df = pd.read_csv(p)
-            if "fitur" in df.columns:
+            if "fitur" in df.columns and "importance_pct" in df.columns:
                 return df
         except Exception:
             pass
+
+    # Prioritas 2: feature importance training final.
+    p = first_existing(TRAINING_IMPORTANCE_CANDIDATES)
+    if p:
+        try:
+            df = pd.read_csv(p)
+            rename = {}
+            if "feature" in df.columns and "fitur" not in df.columns:
+                rename["feature"] = "fitur"
+            if "importance_pct" not in df.columns:
+                if "importance" in df.columns:
+                    total = pd.to_numeric(df["importance"], errors="coerce").fillna(0).sum()
+                    df["importance_pct"] = pd.to_numeric(df["importance"], errors="coerce").fillna(0) / total * 100 if total else 0
+                elif "PredictionValuesChange" in df.columns:
+                    total = pd.to_numeric(df["PredictionValuesChange"], errors="coerce").fillna(0).sum()
+                    df["importance_pct"] = pd.to_numeric(df["PredictionValuesChange"], errors="coerce").fillna(0) / total * 100 if total else 0
+            df = df.rename(columns=rename)
+            if "fitur" in df.columns and "importance_pct" in df.columns:
+                return df
+        except Exception:
+            pass
+
+    # Prioritas 3: stabilitas feature importance dari robustness.
+    p = first_existing(ROBUSTNESS_IMPORTANCE_CANDIDATES)
+    if p:
+        try:
+            df = pd.read_csv(p)
+            rename = {}
+            if "feature" in df.columns and "fitur" not in df.columns:
+                rename["feature"] = "fitur"
+            if "importance_pct_mean" in df.columns and "importance_pct" not in df.columns:
+                df["importance_pct"] = pd.to_numeric(df["importance_pct_mean"], errors="coerce").fillna(0)
+            df = df.rename(columns=rename)
+            if "fitur" in df.columns and "importance_pct" in df.columns:
+                return df
+        except Exception:
+            pass
+
+    # Fallback netral agar tidak mengarang dominasi fitur saat file hasil belum tersedia.
     return pd.DataFrame({
-        "fitur":          SCORE_FEATURES,
-        "importance_pct": [32.9, 31.4, 7.4, 28.3],
+        "fitur": SCORE_FEATURES,
+        "importance_pct": [25.0, 25.0, 25.0, 25.0],
     })
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # UI COMPONENTS
@@ -942,6 +1580,7 @@ def result_card(result: Dict[str, Any]):
     lbl = result["prediction_label"]
     prob_layak = result["prob_layak"]
     prob_tidak = result["prob_tidak"]
+    note = result.get("decision_reason", "")
 
     if lbl == "Layak":
         css_class = "result-layak"
@@ -969,8 +1608,109 @@ def result_card(result: Dict[str, Any]):
                 <div style="font-size: 1.2rem; font-weight: 700;">{result['threshold']:.2f}</div>
             </div>
         </div>
+        <div style="margin-top: 12px; font-size: 0.82rem; opacity: 0.92;">
+            {note}
+        </div>
     </div>
     """, unsafe_allow_html=True)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# REVISI DOSEN: TAMPILAN WAKTU KOMPUTASI ANALISIS
+# Bagian ini hanya menambahkan informasi waktu proses pada hasil analisis.
+# Desain, form, model, threshold, SHAP, PDF, dan fungsi lain tidak diubah.
+# ══════════════════════════════════════════════════════════════════════════════
+
+def format_processing_duration(seconds: Any) -> str:
+    """Menampilkan runtime dalam milidetik atau detik agar mudah dibaca."""
+    value = safe_float(seconds, 0.0)
+    if value < 1:
+        return f"{value * 1000:.2f} ms"
+    return f"{value:.4f} detik"
+
+
+def processing_time_summary(result: Dict[str, Any]):
+    """Menampilkan timestamp dan rincian waktu komputasi satu data baru."""
+    total_seconds = safe_float(result.get("total_processing_seconds"), 0.0)
+    if total_seconds <= 0:
+        return
+
+    st.markdown("""
+    <div class="section-header">
+        <span class="icon">⏱️</span>
+        <span>Waktu Komputasi Data Baru</span>
+        <span class="line"></span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    started_at = result.get("analysis_started_at", "-") or "-"
+    completed_at = result.get("analysis_completed_at", "-") or "-"
+    st.caption(f"Mulai: {started_at}  •  Selesai: {completed_at}")
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(
+        "Pembentukan 4 Skor",
+        format_processing_duration(result.get("score_processing_seconds", 0.0)),
+    )
+    c2.metric(
+        "Prediksi + SHAP",
+        format_processing_duration(result.get("model_processing_seconds", 0.0)),
+    )
+    c3.metric(
+        "Simpan ke Excel",
+        format_processing_duration(result.get("database_processing_seconds", 0.0)),
+    )
+    c4.metric(
+        "Total Proses Analisis",
+        format_processing_duration(total_seconds),
+    )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# REVISI DOSEN: ALUR DATA BARU PADA HALAMAN RINGKASAN MODEL
+# Menjelaskan perjalanan satu data baru sejak diinput sampai menghasilkan
+# rekomendasi dan disimpan. Hanya menambah isi halaman Ringkasan Model.
+# ══════════════════════════════════════════════════════════════════════════════
+
+def render_model_process_flow():
+    """Menampilkan tahapan pengolahan satu data pemohon baru secara berurutan."""
+    st.markdown("""
+    <div class="section-header">
+        <span class="icon">🔄</span>
+        <span>Alur Komputasi Data Pemohon Baru</span>
+        <span class="line"></span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    steps = [
+        ("1", "Data Baru Masuk", "Petugas mengisi identitas dan data sosial-ekonomi pemohon pada formulir."),
+        ("2", "Validasi Input", "Sistem memeriksa seluruh field wajib sebelum proses dilanjutkan."),
+        ("3", "Mapping Kategori", "Delapan belas variabel model dikonversi menjadi skor komponen numerik 0–1."),
+        ("4", "Pembentukan 4 Skor", "Komponen diringkas menjadi skor hunian, kemampuan dasar, aset, serta pendidikan-pekerjaan."),
+        ("5", "Prediksi CatBoost", "Empat skor masuk ke model untuk menghasilkan P(Layak) dan P(Tidak Layak)."),
+        ("6", "Keputusan Threshold", f"P(Layak) dibandingkan dengan threshold {threshold():.2f} untuk menentukan Layak atau Tidak Layak."),
+        ("7", "Interpretasi SHAP", "Sistem menghitung kontribusi setiap skor terhadap hasil prediksi pemohon."),
+        ("8", "Output dan Penyimpanan", "Hasil, probabilitas, SHAP, timestamp, serta waktu komputasi ditampilkan dan disimpan ke Excel."),
+    ]
+
+    for row_start in range(0, len(steps), 4):
+        cols = st.columns(4)
+        for col, (number, title, description) in zip(cols, steps[row_start:row_start + 4]):
+            with col:
+                st.markdown(f"""
+                <div class="modern-card" style="min-height:190px;">
+                    <div style="font-size:1.35rem;font-weight:900;margin-bottom:8px;">{number}</div>
+                    <div style="font-weight:800;margin-bottom:8px;">{title}</div>
+                    <div style="font-size:.82rem;color:var(--muted);line-height:1.45;">{description}</div>
+                </div>
+                """, unsafe_allow_html=True)
+        if row_start + 4 < len(steps):
+            st.markdown("<div style='text-align:center;font-size:1.6rem;margin:8px 0;'>↓</div>", unsafe_allow_html=True)
+
+    st.caption(
+        "Waktu komputasi mulai dihitung setelah input dinyatakan lengkap, "
+        "kemudian berhenti setelah hasil analisis pertama kali berhasil disimpan ke Excel."
+    )
 
 def score_cards_modern(X: pd.DataFrame):
     is_dark = st.session_state.theme == "dark"
@@ -1037,6 +1777,7 @@ def pdf_button(inp, X, result, aid=None):
 def full_detail(inp, X, detail, result, aid=None):
     st.markdown("<br>", unsafe_allow_html=True)
     result_card(result)
+    processing_time_summary(result)
     score_cards_modern(X)
     st.write("")
 
@@ -1068,16 +1809,17 @@ def render_struktur_skor():
     struktur_data = {
         "🏠 Kondisi Hunian": [
             ("tempat tinggal", "milik sendiri=0, menyewa=0.5, menumpang=1"),
-            ("atap", "seng kualitas baik/genteng=0, asbes=0.5, seng kualitas rendah/rumbia=1"),
-            ("dinding", "tembok baik=0, tembok rendah=0.5, kayu/papan/bambu=1"),
-            ("dinding keseluruhan", "beton=0, plester/papan/bambu=1"),
-            ("lantai", "keramik=0, semen/tanah/papan=1"),
+            ("atap", "seng kualitas baik=0, seng kualitas rendah=1"),
+            ("dinding", "tembok baik=0, tembok rendah=0.5, kayu=1"),
+            ("dinding keseluruhan", "beton=0, plester=1"),
+            ("lantai", "keramik=0, semen=1"),
+            ("konsumsi listrik", "0-450=1, 451-900=0.5, >900=0"),
         ],
         "🍽️ Kemampuan Dasar": [
             ("frekuensi makan per hari", "≤2 kali=1, 3 kali atau lebih=0"),
             ("mampu beli makan yang bergizi", "iya=0, tidak=1"),
             ("mampu berobat", "iya=0, tidak=1"),
-            ("bahan bakar memasak sehari hari", "gas 12 kg/lpg 12 kg=0, gas 5 kg=0.25, gas 3 kg=0.5, minyak tanah=0.75, kayu bakar=1"),
+            ("bahan bakar memasak sehari hari", "gas 3 kg=0.5, kayu bakar=1"),
             ("mampu beli baju 2x setahun", "iya=0, tidak=1"),
         ],
         "🚗 Aset Kendaraan": [
@@ -1090,7 +1832,6 @@ def render_struktur_skor():
             ("pekerjaan", "rentan tinggi=1, sedang=0.667/0.333, stabil=0"),
             ("pendidikan tertinggi", "sd=1, smp=0.667, sma/smk=0.333, d3/s1=0"),
             ("mampu menyekolahkan anak", "iya=0, tidak=1"),
-            ("konsumsi listrik", "0-450=1, 451-900=0.5, >900=0"),
         ],
     }
 
@@ -1196,7 +1937,7 @@ def form_input():
         else:
             kegunaan_kendaraan = select_clean(c21, "Kegunaan Kenderaan", "kegunaan kenderaan", "form_kegunaan", forced_value="tidak punya kenderaan")
             jumlah_kendaraan = select_clean(c22, "Jumlah Kenderaan", "jumlah kenderaan", "form_jumlah", forced_value="0 kendaraan")
-            st.caption("Jika mobil/motor belum dipilih atau keduanya tidak, kegunaan dan jumlah kendaraan otomatis dianggap tidak punya kendaraan.")
+            st.caption("Jika mobil/motor belum dipilih atau keduanya tidak, kegunaan dan jumlah kendaraan otomatis dianggap tidak punya kenderaan.")
 
         st.markdown("<hr style='margin: 8px 0; border-color: var(--border);'>", unsafe_allow_html=True)
 
@@ -1260,25 +2001,43 @@ def validate(inp):
 # POPUP DETAIL (Modal-like expander)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def show_detail_popup(aid: str, prefix: str):
-    """Show detail in a popup-like expander that can be closed."""
+def render_detail_content(aid: str, prefix: str):
     row = row_by_id(aid)
     if row is None:
         st.error("Data tidak ditemukan.")
         return
 
-    # Close button
-    col1, col2 = st.columns([6, 1])
-    with col1:
-        st.markdown(f"### 📋 Detail Analisis — {row.get('nama', '-')}")
-    with col2:
-        if st.button("✕ Tutup", key=f"{prefix}_close_{aid}", use_container_width=True):
-            st.session_state[f"{prefix}_selected"] = None
-            st.rerun()
-
+    st.markdown(f"### 📋 Detail Analisis — {row.get('nama', '-')}")
+    st.caption(f"ID: `{aid}` • Dibuat: {row.get('created_at', '-')}")
     st.markdown("---")
     inp, X, detail, res = row_to_objects(row)
     full_detail(inp, X, detail, res, aid)
+
+if hasattr(st, "dialog"):
+    @st.dialog("Detail Analisis", width="large")
+    def detail_dialog(aid: str, prefix: str):
+        render_detail_content(aid, prefix)
+        if st.button("Tutup", key=f"{prefix}_dialog_close_{aid}", use_container_width=True):
+            st.session_state[f"{prefix}_selected"] = None
+            st.rerun()
+
+def show_detail_popup(aid: str, prefix: str):
+    """Menampilkan detail sebagai popup/dialog. Fallback inline jika Streamlit lama."""
+    if hasattr(st, "dialog"):
+        detail_dialog(aid, prefix)
+        return
+
+    # Fallback untuk Streamlit lama.
+    with st.container(border=True):
+        col1, col2 = st.columns([6, 1])
+        with col1:
+            row = row_by_id(aid)
+            st.markdown(f"### 📋 Detail Analisis — {row.get('nama', '-') if row is not None else aid}")
+        with col2:
+            if st.button("✕ Tutup", key=f"{prefix}_close_{aid}", use_container_width=True):
+                st.session_state[f"{prefix}_selected"] = None
+                st.rerun()
+        render_detail_content(aid, prefix)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # ANALYSIS LIST WITH POPUP
@@ -1482,12 +2241,46 @@ def page_analisis():
         if missing:
             st.warning(f"⚠️ Harap lengkapi field berikut: **{', '.join(missing)}**")
             return
+
+        # ══════════════════════════════════════════════════════════════════════
+        # REVISI DOSEN: PENGUKURAN WAKTU KOMPUTASI KETIKA TOMBOL ANALISIS DITEKAN
+        # 1. Waktu mulai dicatat setelah seluruh input dinyatakan lengkap.
+        # 2. Pembentukan empat skor diukur secara terpisah.
+        # 3. Prediksi CatBoost + perhitungan SHAP diukur secara terpisah.
+        # 4. Penyimpanan Excel dan total proses dihitung di save_analysis().
+        # ══════════════════════════════════════════════════════════════════════
+        total_start_counter = time.perf_counter()
+        analysis_started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
         with st.spinner("🤖 Memproses analisis menggunakan CatBoost..."):
+            score_start = time.perf_counter()
             X, detail = build_scores(inp)
+            score_processing_seconds = time.perf_counter() - score_start
+
+            model_start = time.perf_counter()
             res = predict(X)
-            aid = save_analysis(inp, X, detail, res)
+            model_processing_seconds = time.perf_counter() - model_start
+
+            aid, timing_result = save_analysis(
+                inp,
+                X,
+                detail,
+                res,
+                timing={
+                    "analysis_started_at": analysis_started_at,
+                    "score_processing_seconds": score_processing_seconds,
+                    "model_processing_seconds": model_processing_seconds,
+                    "_total_start_counter": total_start_counter,
+                },
+            )
+
+        # Metadata waktu dimasukkan ke hasil agar langsung terlihat di web.
+        res.update(timing_result)
         st.session_state["last"] = {"aid": aid, "inp": inp, "X": X, "detail": detail, "res": res}
-        st.success("✅ Analisis berhasil disimpan!")
+        st.success(
+            "✅ Analisis berhasil disimpan! "
+            f"Total proses: {format_processing_duration(res['total_processing_seconds'])}."
+        )
 
     if "last" in st.session_state:
         x = st.session_state["last"]
@@ -1513,6 +2306,9 @@ def page_ringkasan():
         **Target Klasifikasi:** Layak / Tidak Layak  
         **Sifat:** Pendukung keputusan (*Decision Support*). Hasil akhir tetap berada pada keputusan verifikator lapangan.
         """)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    render_model_process_flow()
 
     st.markdown("<br>", unsafe_allow_html=True)
     render_struktur_skor()

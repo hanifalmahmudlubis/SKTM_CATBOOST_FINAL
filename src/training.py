@@ -1,40 +1,3 @@
-"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║                            training_final_4skor.py                          ║
-║  Training Final CatBoost untuk Rekomendasi Kelayakan SKTM                   ║
-║  Versi Baru: 22 kolom → 18 variabel bersih → 4 skor komposit revisi domain → CatBoost     ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║  ALUR FINAL:                                                                 ║
-║  1. Dataset awal: 22 kolom                                                    ║
-║     - 21 variabel administrasi                                                ║
-║     - 1 target: status kelayakan                                              ║
-║                                                                            ║
-║  2. Cleaning:                                                                 ║
-║     - Hapus duplikasi baris                                                   ║
-║     - Hapus gaji                                                              ║
-║     - Hapus 2 kolom konstan:                                                  ║
-║       a. gaji untuk makan                                                     ║
-║       b. anggota keluarga penerima beasiswa                                   ║
-║                                                                            ║
-║  3. Sisa 18 variabel bersih dikelompokkan menjadi 4 skor komposit:           ║
-║     - skor_kondisi_hunian                                                     ║
-║     - skor_kemampuan_dasar                                                    ║
-║     - skor_aset_kendaraan                                                     ║
-║     - skor_pendidikan_pekerjaan                                               ║
-║                                                                            ║
-║  4. Model CatBoost hanya menerima 4 skor, bukan 18 fitur mentah.             ║
-║     Ini menghilangkan double reading.                                         ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║  Jalankan:                                                                    ║
-║      python training_final_4skor_DATA_LAMA.py                                           ║
-║                                                                            ║
-║  Output:                                                                      ║
-║      outputs/training/                                                        ║
-║      models/catboost_final.cbm                                                ║
-║      models/model_metadata.pkl                                                ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-"""
-
 # ══════════════════════════════════════════════════════════════════════════════
 # BAGIAN 1 — IMPORT LIBRARY DAN KONFIGURASI
 # ══════════════════════════════════════════════════════════════════════════════
@@ -51,13 +14,14 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 from catboost import CatBoostClassifier, Pool
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import train_test_split, StratifiedKFold
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
     recall_score,
     f1_score,
     roc_auc_score,
+    roc_curve,
     confusion_matrix,
     classification_report,
 )
@@ -78,28 +42,7 @@ os.makedirs(MODEL_DIR, exist_ok=True)
 # ─────────────────────────────────────────────────────────────────────────────
 # Dataset dan target
 # ─────────────────────────────────────────────────────────────────────────────
-# Dataset lama. Letakkan salah satu file ini di folder project.
-FILE_PATH_CANDIDATES = [
-    "DATA_PEMOHON_SKTM_BENERAN_RILL AWAL.xlsx",
-    "DATA_PEMOHON_SKTM_BENERAN_RILL_AWAL.xlsx",
-    "DATA_PEMOHON_SKTM_BENERAN_RILL AWAL.xls",
-    "DATA_PEMOHON_SKTM_BENERAN_RILL_AWAL.xls",
-    "DATA_PEMOHON_SKTM_BENERAN_RILL.xlsx",
-    "DATA_PEMOHON_SKTM_BENERAN_RILL.xls",
-]
-
-FILE_PATH = None
-for _candidate in FILE_PATH_CANDIDATES:
-    if os.path.exists(_candidate):
-        FILE_PATH = _candidate
-        break
-
-if FILE_PATH is None:
-    raise FileNotFoundError(
-        "Dataset lama tidak ditemukan. Letakkan salah satu file berikut di folder project:\n"
-        + "\n".join(FILE_PATH_CANDIDATES)
-    )
-
+FILE_PATH = "DATA_PEMOHON_SKTM_BENERAN_RILL_CLEANING.xlsx"
 TARGET_COL = "status kelayakan"
 
 LABEL_MAP = {
@@ -184,6 +127,25 @@ FORBIDDEN_FEATURES = [
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Konfigurasi validasi tipe data (audit-only, tanpa mengubah DataFrame)
+# ─────────────────────────────────────────────────────────────────────────────
+EXPECTED_NUMERIC_COLS = [
+    "gaji",
+    "konsumsi listrik",
+    "frekuensi makan per hari",
+    "jumlah kenderaan",
+]
+
+EXPECTED_CATEGORICAL_COLS = [
+    col for col in (RAW_21_FEATURES + [TARGET_COL])
+    if col not in EXPECTED_NUMERIC_COLS
+]
+
+EXPECTED_DUPLICATE_COUNT = 28
+OUTLIER_PREPROCESSING_APPLIED = False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Split dan parameter model
 # ─────────────────────────────────────────────────────────────────────────────
 RANDOM_STATE = 42
@@ -259,98 +221,189 @@ def simpan_plot(fig, filename: str) -> str:
     return path
 
 
+def save_simple_table_image(
+    df: pd.DataFrame,
+    filename: str,
+    title: str,
+    figsize: Tuple[float, float] = (12, 4),
+    font_size: int = 9,
+) -> str:
+    """
+    Menyimpan DataFrame ringkas sebagai gambar tabel.
+    Dipakai agar output training lebih lengkap untuk Bab 3/Bab 4.
+    """
+    show = df.copy().astype(str)
+
+    fig, ax = plt.subplots(figsize=figsize)
+    ax.axis("off")
+    ax.set_title(title, fontweight="bold", pad=14)
+
+    table = ax.table(
+        cellText=show.values,
+        colLabels=show.columns,
+        loc="center",
+        cellLoc="center",
+        colLoc="center",
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(font_size)
+    table.scale(1, 1.45)
+
+    for (row, col), cell in table.get_celld().items():
+        cell.set_edgecolor("#d0d7de")
+        if row == 0:
+            cell.set_text_props(weight="bold", color="white")
+            cell.set_facecolor(WARNA["primer"])
+        else:
+            cell.set_facecolor("#f8fafc" if row % 2 == 0 else "white")
+
+    fig.tight_layout()
+    return simpan_plot(fig, filename)
+
+
+def train_catboost_for_check(
+    X_train_local: pd.DataFrame,
+    y_train_local: pd.Series,
+    X_test_local: pd.DataFrame,
+    y_test_local: pd.Series,
+    random_state: int,
+) -> Dict[str, Any]:
+    """
+    Training kecil untuk validasi tambahan K-Fold dan Multi-Random-State.
+    Logikanya sama dengan training utama: split validasi internal,
+    threshold tuning F1 Tidak Layak, lalu evaluasi pada data uji.
+    """
+    X_tr_local, X_val_local, y_tr_local, y_val_local = train_test_split(
+        X_train_local,
+        y_train_local,
+        test_size=VAL_SIZE_FROM_TRAIN,
+        random_state=random_state,
+        stratify=y_train_local,
+    )
+
+    params = CB_PARAMS.copy()
+    params["random_seed"] = random_state
+    params["verbose"] = False
+
+    m = CatBoostClassifier(**params)
+    m.fit(
+        Pool(X_tr_local, y_tr_local),
+        eval_set=Pool(X_val_local, y_val_local),
+        plot=False,
+    )
+
+    prob_val_local = m.predict_proba(Pool(X_val_local, y_val_local))[:, 1]
+    thr_local, best_f1_local, _ = tune_threshold_f1_tidak(y_val_local, prob_val_local)
+
+    prob_train_local = m.predict_proba(Pool(X_train_local, y_train_local))[:, 1]
+    prob_test_local = m.predict_proba(Pool(X_test_local, y_test_local))[:, 1]
+
+    pred_train_local = pred_from_threshold(prob_train_local, thr_local)
+    pred_test_local = pred_from_threshold(prob_test_local, thr_local)
+
+    train_m_local = hitung_metrik(y_train_local, pred_train_local, prob_train_local)
+    test_m_local = hitung_metrik(y_test_local, pred_test_local, prob_test_local)
+
+    return {
+        "model": m,
+        "threshold": thr_local,
+        "best_val_f1_tidak": best_f1_local,
+        "train_metrics": train_m_local,
+        "test_metrics": test_m_local,
+    }
+
+
 def normalisasi_teks(x: Any) -> Any:
     if pd.isna(x):
         return x
     return str(x).strip().lower()
 
 
-def klasifikasi_pekerjaan_lama(value: Any) -> str:
+def validasi_tipe_data(df_input: pd.DataFrame) -> pd.DataFrame:
     """
-    Klasifikasi pekerjaan bebas pada DATA LAMA ke kategori pekerjaan final:
-    buruh, karyawan, keamanan, mandor, pedagang, pekerja jasa, pekerja lepas,
-    pemulung, pengemudi, sektor agro, tukang.
+    Memeriksa tipe data setiap kolom tanpa mengubah isi DataFrame.
+
+    Prinsip audit-only:
+    - Tidak melakukan astype(), fillna(), imputasi, atau konversi permanen.
+    - Kolom numerik yang tersimpan sebagai object tetap diperiksa apakah seluruh
+      nilai non-null dapat dibaca sebagai angka.
+    - Hasil pemeriksaan hanya dicetak dan disimpan sebagai laporan CSV.
+
+    Karena fungsi ini tidak memodifikasi data, hasil mapping, pembentukan skor,
+    split data, training CatBoost, threshold, dan akurasi tidak berubah.
     """
-    if pd.isna(value):
-        return "pekerja lepas"
+    rows = []
 
-    s = str(value).strip().lower()
-    s = " ".join(s.replace("-", " ").replace("_", " ").split())
+    for col in df_input.columns:
+        series = df_input[col]
+        actual_dtype = str(series.dtype)
+        non_null = series.dropna()
+        sample_values = non_null.astype(str).head(5).tolist()
 
-    kategori_final = {
-        "buruh", "karyawan", "keamanan", "mandor", "pedagang", "pekerja jasa",
-        "pekerja lepas", "pemulung", "pengemudi", "sektor agro", "tukang"
-    }
-    if s in kategori_final:
-        return s
+        if col in EXPECTED_NUMERIC_COLS:
+            expected_type = "numerik"
+            converted = pd.to_numeric(non_null, errors="coerce")
+            invalid_count = int(converted.isna().sum())
+            convertible_count = int(len(non_null) - invalid_count)
 
-    if any(k in s for k in ["pemulung", "barang bekas", "botot", "rongsok", "rosok"]):
-        return "pemulung"
+            if pd.api.types.is_numeric_dtype(series):
+                status = "sesuai"
+                note = "Kolom telah terbaca sebagai tipe numerik."
+            elif invalid_count == 0:
+                status = "sesuai_secara_nilai"
+                note = (
+                    "Kolom tersimpan sebagai non-numerik, tetapi seluruh nilai "
+                    "non-null dapat dibaca sebagai angka. Tidak dilakukan konversi."
+                )
+            else:
+                status = "perlu_perhatian"
+                note = (
+                    f"Terdapat {invalid_count} nilai non-null yang tidak dapat "
+                    "dibaca sebagai angka. Data tidak diubah oleh audit ini."
+                )
+        elif col in EXPECTED_CATEGORICAL_COLS:
+            expected_type = "kategorikal/teks"
+            invalid_count = 0
+            convertible_count = int(len(non_null))
+            is_text_like = (
+                pd.api.types.is_object_dtype(series)
+                or pd.api.types.is_string_dtype(series)
+                or pd.api.types.is_bool_dtype(series)
+                or isinstance(series.dtype, pd.CategoricalDtype)
+            )
 
-    if any(k in s for k in ["supir", "sopir", "driver", "ojek", "gojek", "grab", "angkot", "becak", "kurir", "delivery", "pengantar", "pengemudi"]):
-        return "pengemudi"
+            if is_text_like:
+                status = "sesuai"
+                note = "Kolom terbaca sebagai kategorikal/teks."
+            else:
+                status = "perlu_perhatian"
+                note = (
+                    "Kolom yang secara konsep kategorikal terbaca sebagai tipe "
+                    "non-teks. Audit tidak mengubah tipe data."
+                )
+        else:
+            expected_type = "tidak_didefinisikan"
+            invalid_count = 0
+            convertible_count = int(len(non_null))
+            status = "kolom_tambahan"
+            note = "Kolom tidak termasuk struktur wajib yang didefinisikan."
 
-    if any(k in s for k in ["petani", "pekebun", "kebun", "buruh tani", "nelayan", "ternak", "peternak", "sawah", "ladang", "perkebunan", "pertanian", "perikanan", "agro"]):
-        return "sektor agro"
+        rows.append({
+            "kolom": col,
+            "tipe_diharapkan": expected_type,
+            "dtype_aktual": actual_dtype,
+            "status_validasi": status,
+            "jumlah_data": int(len(series)),
+            "jumlah_non_null": int(series.notna().sum()),
+            "jumlah_missing": int(series.isna().sum()),
+            "jumlah_nilai_unik": int(series.nunique(dropna=True)),
+            "jumlah_nilai_valid_atau_convertible": convertible_count,
+            "jumlah_nilai_tidak_valid": invalid_count,
+            "contoh_nilai": " | ".join(sample_values),
+            "keterangan": note,
+        })
 
-    if any(k in s for k in ["tukang", "kuli bangunan", "bangunan", "kenek", "cat", "las", "bengkel", "montir", "service", "servis", "jahit", "penjahit", "pangkas", "barber", "salon", "cuci", "laundry"]):
-        return "tukang"
-
-    if any(k in s for k in ["satpam", "security", "penjaga malam", "hansip", "keamanan", "linmas"]):
-        return "keamanan"
-
-    if any(k in s for k in ["mandor", "kepala tukang", "pengawas lapangan", "koordinator lapangan"]):
-        return "mandor"
-
-    if any(k in s for k in ["pedagang", "dagang", "jualan", "jual", "warung", "kedai", "kios", "umkm", "bakso", "mie", "nasi", "gorengan", "sayur", "ikan", "sembako", "online shop", "olshop"]):
-        return "pedagang"
-
-    if any(k in s for k in ["karyawan", "pegawai", "staf", "staff", "operator", "admin", "administrasi", "honorer", "guru", "kasir", "pramuniaga", "pabrik", "kantor", "cleaning service", "office boy"]):
-        return "karyawan"
-
-    if any(k in s for k in ["buruh", "pekerja harian", "harian", "bhl", "tenaga kerja", "angkat barang", "bongkar", "muat"]):
-        return "buruh"
-
-    if any(k in s for k in ["jasa", "pembantu", "art", "asisten rumah tangga", "pengasuh", "penjaga toko", "pelayan", "waiter", "waitress", "parkir"]):
-        return "pekerja jasa"
-
-    if any(k in s for k in ["pekerja lepas", "freelance", "lepas", "serabutan", "tidak tetap", "pengangguran", "tidak bekerja", "ibu rumah tangga", "irt", "rumah tangga"]):
-        return "pekerja lepas"
-
-    return "pekerja lepas"
-
-
-def terapkan_klasifikasi_pekerjaan_lama(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Audit dan klasifikasi pekerjaan lama.
-    Kolom pekerjaan asli disimpan sebagai pekerjaan_asli, lalu pekerjaan diganti
-    menjadi kategori final yang sama dengan data baru.
-    """
-    if "pekerjaan" not in df.columns:
-        raise ValueError("Kolom 'pekerjaan' tidak ditemukan pada dataset lama.")
-
-    audit = pd.DataFrame({"pekerjaan_asli": df["pekerjaan"].astype(str)})
-    audit["pekerjaan_terklasifikasi"] = audit["pekerjaan_asli"].apply(klasifikasi_pekerjaan_lama)
-
-    audit_path = os.path.join(OUTPUT_DIR, "00_audit_klasifikasi_pekerjaan_lama.csv")
-    audit.drop_duplicates().sort_values(
-        ["pekerjaan_terklasifikasi", "pekerjaan_asli"]
-    ).to_csv(audit_path, index=False)
-
-    ringkasan_path = os.path.join(OUTPUT_DIR, "00_ringkasan_klasifikasi_pekerjaan_lama.csv")
-    audit["pekerjaan_terklasifikasi"].value_counts().rename_axis(
-        "pekerjaan_terklasifikasi"
-    ).reset_index(name="jumlah").to_csv(ringkasan_path, index=False)
-
-    df = df.copy()
-    df["pekerjaan_asli"] = df["pekerjaan"]
-    df["pekerjaan"] = audit["pekerjaan_terklasifikasi"]
-
-    print("\\n  ✔ Pekerjaan pada data lama sudah diklasifikasikan ke kategori data baru.")
-    print(f"  [AUDIT] {audit_path}")
-    print(f"  [AUDIT] {ringkasan_path}")
-
-    return df
+    return pd.DataFrame(rows)
 
 
 def cek_kolom_wajib(df: pd.DataFrame) -> None:
@@ -472,10 +525,7 @@ def map_tempat_tinggal(v: Any) -> float:
 def map_atap(v: Any) -> float:
     return cat_score(v, {
         "seng kualitas baik": 0.0,
-        "genteng": 0.0,
-        "asbes": 0.5,
         "seng kualitas rendah": 1.0,
-        "rumbia": 1.0,
     }, "atap")
 
 
@@ -484,8 +534,6 @@ def map_dinding(v: Any) -> float:
         "tembok kualitas baik": 0.0,
         "tembok kualitas rendah": 0.5,
         "kayu": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding")
 
 
@@ -493,8 +541,6 @@ def map_dinding_keseluruhan(v: Any) -> float:
     return cat_score(v, {
         "beton": 0.0,
         "plester": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding keseluruhan")
 
 
@@ -516,18 +562,12 @@ def map_lantai(v: Any) -> float:
     return cat_score(v, {
         "keramik": 0.0,
         "semen": 1.0,
-        "tanah": 1.0,
-        "papan": 1.0,
     }, "lantai")
 
 
 def map_bahan_bakar(v: Any) -> float:
     return cat_score(v, {
-        "gas 12 kg": 0.0,
-        "lpg 12 kg": 0.0,
-        "gas 5 kg": 0.25,
         "gas 3 kg": 0.5,
-        "minyak tanah": 0.75,
         "kayu bakar": 1.0,
     }, "bahan bakar memasak sehari hari", default=0.5)
 
@@ -554,9 +594,7 @@ def map_listrik(v: Any) -> float:
 def map_tidak_mampu(v: Any, feature: str) -> float:
     return cat_score(v, {
         "iya": 0.0,
-        "ya": 0.0,
         "tidak": 1.0,
-        "tdk": 1.0,
     }, feature)
 
 
@@ -610,7 +648,6 @@ def map_jumlah_kenderaan(v: Any) -> float:
 def map_kegunaan_kenderaan(v: Any) -> float:
     return cat_score(v, {
         "tidak punya kenderaan": 1.0,
-        "tidak punya kendaraan": 1.0,
         "untuk bekerja": 0.5,
         "untuk mobilitas": 0.0,
     }, "kegunaan kenderaan")
@@ -647,6 +684,8 @@ SCORE_COMPONENTS = {
     # 1. Kemampuan dasar:
     # Mengukur pemenuhan kebutuhan hidup paling dasar:
     # pangan, kesehatan, energi rumah tangga, dan sandang.
+    # Catatan: indikator pendidikan anak tidak dimasukkan di sini
+    # agar skor kemampuan dasar tidak terlalu dominan.
     "skor_kemampuan_dasar": [
         ("frekuensi makan per hari", map_frekuensi_makan),
         ("mampu beli makan yang bergizi", lambda v: map_tidak_mampu(v, "mampu beli makan yang bergizi")),
@@ -656,13 +695,13 @@ SCORE_COMPONENTS = {
     ],
 
     # 2. Pendidikan dan pekerjaan:
-    # Menggambarkan kapasitas ekonomi rumah tangga secara struktural.
-    # Konsumsi listrik dimasukkan sebagai proxy penggunaan produktif daya.
+    # Menggambarkan kapasitas pendidikan dan pekerjaan rumah tangga.
+    # "mampu menyekolahkan anak" dikembalikan ke skor ini karena secara konsep
+    # lebih dekat dengan aspek pendidikan keluarga, bukan kebutuhan dasar umum.
     "skor_pendidikan_pekerjaan": [
         ("pekerjaan", map_pekerjaan),
         ("pendidikan tertinggi", map_pendidikan),
         ("mampu menyekolahkan anak", lambda v: map_tidak_mampu(v, "mampu menyekolahkan anak")),
-        ("konsumsi listrik", map_listrik),
     ],
 
     # 3. Aset kendaraan:
@@ -675,17 +714,18 @@ SCORE_COMPONENTS = {
     ],
 
     # 4. Kondisi hunian:
-    # Menilai kualitas tempat tinggal secara fisik.
-    # Dinding dan dinding keseluruhan TIDAK digabung agar 18 variabel tetap terbaca lengkap.
+    # Menilai kualitas tempat tinggal secara fisik dan fasilitas dasar rumah.
+    # Konsumsi listrik dipindahkan ke skor kondisi hunian karena lebih dekat
+    # sebagai indikator fasilitas/kondisi rumah tangga.
     "skor_kondisi_hunian": [
         ("tempat tinggal", map_tempat_tinggal),
         ("atap", map_atap),
         ("dinding", map_dinding),
         ("dinding keseluruhan", map_dinding_keseluruhan),
         ("lantai", map_lantai),
+        ("konsumsi listrik", map_listrik),
     ],
 }
-
 
 def buat_4_skor(df_input: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
@@ -762,10 +802,15 @@ def buat_4_skor(df_input: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, pd.
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# BAGIAN 4 — LOAD DATASET DAN CLEANING
+# BAGIAN 4 — PREPROCESSING DATA: 20 TAHAP SESUAI BAB III
 # ══════════════════════════════════════════════════════════════════════════════
 
-sep("BAGIAN 1 — LOAD DATASET DAN VALIDASI STRUKTUR")
+sep("BAGIAN 4 — PREPROCESSING DATA SESUAI BAB III")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 1/20 — LOAD DATASET
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 1/20 — LOAD DATASET")
 
 if not os.path.exists(FILE_PATH):
     raise FileNotFoundError(
@@ -777,33 +822,109 @@ df = pd.read_excel(FILE_PATH)
 n_rows_awal = len(df)
 n_cols_awal = df.shape[1]
 
-cek_kolom_wajib(df)
-
 print(f"\n  Dataset berhasil dibaca: {FILE_PATH}")
 print(f"  Ukuran awal             : {df.shape[0]} baris × {df.shape[1]} kolom")
-print(f"  Ekspektasi struktur     : 22 kolom = 21 variabel + 1 target")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 2/20 — VALIDASI STRUKTUR DATASET DAN KOLOM WAJIB
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 2/20 — VALIDASI STRUKTUR DATASET DAN KOLOM WAJIB")
+cek_kolom_wajib(df)
+print("\n  ✔ Seluruh 21 variabel administrasi dan 1 target tersedia.")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 3/20 — PEMERIKSAAN JUMLAH KOLOM
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 3/20 — PEMERIKSAAN JUMLAH KOLOM")
+print(f"\n  Jumlah kolom aktual     : {df.shape[1]}")
+print("  Jumlah kolom diharapkan : 22 kolom = 21 variabel + 1 target")
 
 if df.shape[1] != 22:
     print(f"  [PERINGATAN] Jumlah kolom aktual {df.shape[1]}, bukan 22.")
-    print("  Script tetap jalan selama semua kolom wajib tersedia.")
+    print("  Script tetap berjalan selama semua kolom wajib tersedia.")
+else:
+    print("  ✔ Jumlah kolom sesuai struktur dataset penelitian.")
 
 print("\n  Daftar kolom awal:")
 for i, col in enumerate(df.columns, 1):
     print(f"    {i:>2}. {col}")
 
-# Normalisasi teks
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 4/20 — VALIDASI TIPE DATA
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 4/20 — VALIDASI TIPE DATA")
+dtype_validation_df = validasi_tipe_data(df)
+dtype_validation_path = os.path.join(OUTPUT_DIR, "00_validasi_tipe_data.csv")
+dtype_validation_df.to_csv(dtype_validation_path, index=False)
+
+print("\n  Validasi tipe data selesai (audit-only, tanpa mengubah data).")
+print(f"  [AUDIT] {dtype_validation_path}")
+print("\n  Ringkasan status validasi tipe data:")
+print(dtype_validation_df["status_validasi"].value_counts(dropna=False).to_string())
+
+attention_dtype = dtype_validation_df[
+    dtype_validation_df["status_validasi"].isin(["perlu_perhatian", "kolom_tambahan"])
+]
+if not attention_dtype.empty:
+    print("\n  [PERINGATAN] Terdapat kolom yang perlu diperiksa pada laporan tipe data:")
+    print(attention_dtype[["kolom", "tipe_diharapkan", "dtype_aktual", "status_validasi"]].to_string(index=False))
+else:
+    print("\n  ✔ Seluruh tipe data sesuai atau dapat dibaca sesuai kebutuhan pemrosesan.")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 5/20 — NORMALISASI DATA TEKS
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 5/20 — NORMALISASI DATA TEKS")
 for col in df.select_dtypes(include=["object"]).columns:
     df[col] = df[col].apply(normalisasi_teks)
 
 print("\n  ✔ Nilai teks dinormalisasi: strip + lowercase.")
 
-# DATA LAMA: pekerjaan masih bebas, maka diklasifikasikan dulu ke kategori data baru.
-df = terapkan_klasifikasi_pekerjaan_lama(df)
+
+# AUDIT PENDUKUNG — NILAI KATEGORI AKTUAL PADA DATASET
+# Audit nilai kategori aktual pada dataset.
+# Tujuannya memastikan mapping skor hanya mengikuti kategori yang memang ada di data,
+# bukan kategori tambahan yang tidak ada pada dataset.
+KATEGORI_AUDIT_COLS = [
+    "pekerjaan",
+    "tempat tinggal",
+    "atap",
+    "dinding",
+    "dinding keseluruhan",
+    "lantai",
+    "mampu berobat",
+    "pendidikan tertinggi",
+    "mampu menyekolahkan anak",
+    "frekuensi makan per hari",
+    "mampu beli makan yang bergizi",
+    "punya mobil",
+    "punya motor",
+    "kegunaan kenderaan",
+    "jumlah kenderaan",
+    "mampu beli baju 2x setahun",
+    "bahan bakar memasak sehari hari",
+    TARGET_COL,
+]
+
+kategori_rows = []
+for col in KATEGORI_AUDIT_COLS:
+    if col in df.columns:
+        for value, count in df[col].value_counts(dropna=False).items():
+            kategori_rows.append({
+                "kolom": col,
+                "nilai": value,
+                "jumlah": int(count),
+            })
+
+kategori_df = pd.DataFrame(kategori_rows)
+kategori_df.to_csv(os.path.join(OUTPUT_DIR, "00_audit_kategori_aktual_dataset.csv"), index=False)
+print("  [AUDIT] outputs/training/00_audit_kategori_aktual_dataset.csv")
 
 
-sep("BAGIAN 2 — AUDIT CLEANING DATA")
-
-# Missing value
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 6/20 — PEMERIKSAAN MISSING VALUE
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 6/20 — PEMERIKSAAN MISSING VALUE")
 missing_df = (
     df.isna().sum()
     .reset_index()
@@ -815,7 +936,10 @@ missing_df.to_csv(os.path.join(OUTPUT_DIR, "01_missing_value.csv"), index=False)
 missing_total = int(missing_df["jumlah_missing"].sum())
 print(f"\n  Missing value total : {missing_total}")
 
-# Duplikasi
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 7/20 — DETEKSI DATA DUPLIKAT
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 7/20 — DETEKSI DATA DUPLIKAT")
 duplicate_mask = df.duplicated()
 duplicate_count = int(duplicate_mask.sum())
 duplicate_rows = df[duplicate_mask].copy()
@@ -823,13 +947,29 @@ duplicate_rows.to_csv(os.path.join(OUTPUT_DIR, "02_data_duplikat_dihapus.csv"), 
 
 print(f"  Baris duplikat      : {duplicate_count}")
 
-# Hapus duplikasi
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 8/20 — PENGHAPUSAN 28 DATA DUPLIKAT
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 8/20 — PENGHAPUSAN 28 DATA DUPLIKAT")
+if duplicate_count == EXPECTED_DUPLICATE_COUNT:
+    print(f"\n  ✔ Jumlah duplikat sesuai Bab III: {EXPECTED_DUPLICATE_COUNT} baris.")
+else:
+    print(
+        f"\n  [PERINGATAN] Bab III menyebut {EXPECTED_DUPLICATE_COUNT} duplikat, "
+        f"sedangkan file yang dibaca menemukan {duplicate_count} duplikat."
+    )
+    print("  Penghapusan tetap berdasarkan hasil deteksi aktual agar tidak menghapus data valid.")
+
 if duplicate_count > 0:
     df = df.drop_duplicates().reset_index(drop=True)
 
 n_rows_after_dup = len(df)
+print(f"  ✔ Data setelah penghapusan duplikat: {n_rows_after_dup} baris.")
 
-# Cek kolom konstan
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 9/20 — PEMERIKSAAN KOLOM KONSTAN
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 9/20 — PEMERIKSAAN KOLOM KONSTAN")
 constant_rows = []
 for col in RAW_21_FEATURES:
     nunique = df[col].nunique(dropna=False)
@@ -847,9 +987,7 @@ constant_df.to_csv(os.path.join(OUTPUT_DIR, "03_kolom_konstan.csv"), index=False
 print(f"  Kolom konstan       : {[r['kolom'] for r in constant_rows]}")
 
 
-sep("BAGIAN 3 — HAPUS KOLOM SESUAI DESAIN FINAL")
-
-print("\n  Alur kolom:")
+print("\n  Alur seleksi kolom:")
 print("    Awal     : 21 variabel + 1 target")
 print("    Hapus    : gaji")
 print("    Hapus    : gaji untuk makan")
@@ -857,22 +995,42 @@ print("    Hapus    : anggota keluarga penerima beasiswa")
 print("    Sisa     : 18 variabel bersih + 1 target")
 print("    Model    : 4 skor komposit")
 
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 10/20 — PENGHAPUSAN FITUR DATA LEAKAGE
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 10/20 — PENGHAPUSAN FITUR DATA LEAKAGE")
 for col in REMOVED_LEAKAGE_COLS:
     print(f"\n  Hapus leakage/proxy ekonomi kuat: {col}")
     df.drop(columns=[col], inplace=True)
 
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 11/20 — PENGHAPUSAN DUA KOLOM KONSTAN
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 11/20 — PENGHAPUSAN DUA KOLOM KONSTAN")
 for col in REMOVED_CONSTANT_COLS:
     print(f"  Hapus kolom konstan/tidak informatif: {col}")
     df.drop(columns=[col], inplace=True)
 
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 12/20 — VALIDASI 18 VARIABEL FINAL
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 12/20 — VALIDASI 18 VARIABEL FINAL")
 remaining_expected = RAW_18_FEATURES + [TARGET_COL]
 missing_after_drop = [c for c in remaining_expected if c not in df.columns]
+extra_after_drop = [c for c in df.columns if c not in remaining_expected]
+
 if missing_after_drop:
     raise RuntimeError("Kolom final hilang setelah cleaning: " + str(missing_after_drop))
+if extra_after_drop:
+    print("  [PERINGATAN] Terdapat kolom tambahan setelah cleaning: " + str(extra_after_drop))
+
+if len(RAW_18_FEATURES) != 18:
+    raise RuntimeError(f"Konfigurasi RAW_18_FEATURES berjumlah {len(RAW_18_FEATURES)}, bukan 18.")
 
 print(f"\n  Ukuran setelah cleaning: {df.shape[0]} baris × {df.shape[1]} kolom")
 print(f"  Fitur bersih           : {len(RAW_18_FEATURES)} variabel")
 print(f"  Target                 : {TARGET_COL}")
+print("  ✔ Seluruh 18 variabel final tersedia.")
 
 # Simpan dataset 18 variabel bersih
 df[RAW_18_FEATURES + [TARGET_COL]].to_csv(
@@ -890,15 +1048,75 @@ cleaning_summary = pd.DataFrame([{
     "n_raw_features_after_cleaning": len(RAW_18_FEATURES),
     "n_score_features_for_model": len(SCORE_FEATURES),
     "target_col": TARGET_COL,
+    "dtype_validation_report": dtype_validation_path,
+    "dtype_validation_attention_count": int(len(attention_dtype)),
+    "outlier_preprocessing_applied": OUTLIER_PREPROCESSING_APPLIED,
 }])
 cleaning_summary.to_csv(os.path.join(OUTPUT_DIR, "00_cleaning_summary.csv"), index=False)
 
+# Visualisasi ringkasan pembersihan data
+cleaning_plot_df = pd.DataFrame([
+    ["Data awal", f"{n_rows_awal} baris", f"{n_cols_awal} kolom"],
+    ["Duplikasi dihapus", f"{duplicate_count} baris", "-"],
+    ["Data setelah duplikasi", f"{n_rows_after_dup} baris", "-"],
+    ["Kolom leakage dibuang", ", ".join(REMOVED_LEAKAGE_COLS), f"{len(REMOVED_LEAKAGE_COLS)} kolom"],
+    ["Kolom konstan dibuang", ", ".join(REMOVED_CONSTANT_COLS), f"{len(REMOVED_CONSTANT_COLS)} kolom"],
+    ["Data siap feature engineering", f"{df.shape[0]} baris", f"{len(RAW_18_FEATURES)} variabel + target"],
+], columns=["Tahap", "Jumlah/Isi", "Keterangan"])
+save_simple_table_image(
+    cleaning_plot_df,
+    "02_ringkasan_pembersihan_data.png",
+    "Ringkasan Pembersihan Data",
+    figsize=(13, 4.8),
+    font_size=8,
+)
+
+# Visualisasi ringkasan seleksi variabel
+seleksi_plot_df = pd.DataFrame([
+    ["Variabel awal", "21 variabel administrasi", "Sebelum seleksi"],
+    ["Dihapus: gaji", "1 variabel", "Leakage/proxy ekonomi kuat"],
+    ["Dihapus: gaji untuk makan", "1 variabel", "Kolom konstan/tidak informatif"],
+    ["Dihapus: anggota keluarga penerima beasiswa", "1 variabel", "Kolom konstan/tidak informatif"],
+    ["Variabel bersih", "18 variabel", "Dikelompokkan menjadi 4 skor"],
+    ["Fitur model", "4 skor komposit", "Input akhir CatBoost"],
+], columns=["Bagian", "Jumlah", "Alasan"])
+save_simple_table_image(
+    seleksi_plot_df,
+    "03_ringkasan_seleksi_variabel.png",
+    "Ringkasan Seleksi Variabel",
+    figsize=(13, 4.6),
+    font_size=8,
+)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
-# BAGIAN 5 — FEATURE ENGINEERING 18 VARIABEL → 4 SKOR
+# BAGIAN 5 — MAPPING DAN PEMBENTUKAN 4 SKOR KOMPOSIT
 # ══════════════════════════════════════════════════════════════════════════════
 
-sep("BAGIAN 4 — FEATURE ENGINEERING: 18 VARIABEL MENJADI 4 SKOR")
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 13/20 — MAPPING KATEGORI MENJADI NILAI NUMERIK
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 13/20 — MAPPING KATEGORI MENJADI NILAI NUMERIK")
+print("\n  Mapping kategori menggunakan fungsi map_* yang telah dipertahankan dari file asli.")
+print("  Skala komponen: 0 = lebih mampu/baik, 1 = lebih rentan/buruk.")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 14/20 — AKTIVASI PENCATATAN UNKNOWN/UNMAPPED VALUES
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 14/20 — PEMERIKSAAN UNKNOWN/UNMAPPED VALUES")
+print("\n  Nilai yang tidak dikenali akan dicatat otomatis selama proses mapping.")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 15-18/20 — PEMBENTUKAN EMPAT SKOR KOMPOSIT
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 15/20 — PEMBENTUKAN SKOR KONDISI HUNIAN")
+print("  Komponen: tempat tinggal, atap, dinding, dinding keseluruhan, lantai, listrik.")
+sub("PREPROCESSING 16/20 — PEMBENTUKAN SKOR KEMAMPUAN DASAR")
+print("  Komponen: makan, gizi, berobat, bahan bakar memasak, dan sandang.")
+sub("PREPROCESSING 17/20 — PEMBENTUKAN SKOR ASET KENDARAAN")
+print("  Komponen: mobil, motor, jumlah kendaraan, dan kegunaan kendaraan.")
+sub("PREPROCESSING 18/20 — PEMBENTUKAN SKOR PENDIDIKAN DAN PEKERJAAN")
+print("  Komponen: pekerjaan, pendidikan tertinggi, dan kemampuan menyekolahkan anak.")
 
 df_skor, detail_skor_df, mapping_skor_df = buat_4_skor(df)
 
@@ -910,6 +1128,7 @@ mapping_skor_df.to_csv(os.path.join(OUTPUT_DIR, "06_mapping_komponen_4_skor.csv"
 
 unknown_df = pd.DataFrame(UNKNOWN_SCORE_VALUES).drop_duplicates()
 unknown_df.to_csv(os.path.join(OUTPUT_DIR, "07_unknown_values_mapping_skor.csv"), index=False)
+print("  [AUDIT] outputs/training/07_unknown_values_mapping_skor.csv")
 
 print("\n  Komponen 4 skor:")
 for score_name, components in SCORE_COMPONENTS.items():
@@ -927,7 +1146,8 @@ if not unknown_df.empty:
 else:
     print("\n  ✔ Semua nilai kategori terbaca oleh mapping skor.")
 
-# Simpan statistik dan dataset 4 skor
+# Simpan statistik dan dataset 4 skor sebelum encoding target.
+# File ini dipertahankan agar kompatibel dengan alur/output training sebelumnya.
 df_skor[SCORE_FEATURES].describe().round(4).to_csv(
     os.path.join(OUTPUT_DIR, "08_statistik_4_skor.csv")
 )
@@ -946,20 +1166,47 @@ for ax, col in zip(axes, SCORE_FEATURES):
     ax.set_ylabel("Frekuensi")
 fig.suptitle("Distribusi 4 Skor Komposit Final", fontsize=13, fontweight="bold")
 fig.tight_layout()
-simpan_plot(fig, "01_distribusi_4_skor.png")
+simpan_plot(fig, "04_distribusi_4_skor.png")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# BAGIAN 6 — TARGET DAN SPLIT DATA
+# BAGIAN 6 — ENCODING TARGET DAN PENYIMPANAN DATASET HASIL PREPROCESSING
 # ══════════════════════════════════════════════════════════════════════════════
 
-sep("BAGIAN 5 — TARGET DAN SPLIT DATA")
-
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 19/20 — ENCODING TARGET
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 19/20 — ENCODING TARGET")
 df_skor["target"] = df_skor[TARGET_COL].map(LABEL_MAP)
 
 if df_skor["target"].isna().any():
     bad_values = df_skor.loc[df_skor["target"].isna(), TARGET_COL].unique().tolist()
     raise ValueError("Nilai target tidak sesuai LABEL_MAP: " + str(bad_values))
+
+print(f"\n  Mapping target: {LABEL_MAP}")
+print("  ✔ Target berhasil diubah menjadi nilai numerik 0 dan 1.")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREPROCESSING 20/20 — PENYIMPANAN DATASET HASIL PREPROCESSING
+# ─────────────────────────────────────────────────────────────────────────────
+sub("PREPROCESSING 20/20 — PENYIMPANAN DATASET HASIL PREPROCESSING")
+preprocessed_dataset_path = os.path.join(
+    OUTPUT_DIR,
+    "09_dataset_hasil_preprocessing_dengan_target_encoded.csv",
+)
+df_skor[SCORE_FEATURES + [TARGET_COL, "target"]].to_csv(
+    preprocessed_dataset_path,
+    index=False,
+)
+print(f"\n  [DATASET] {preprocessed_dataset_path}")
+print("  ✔ Seluruh 20 tahap preprocessing telah selesai.")
+print("  ✔ Preprocessing outlier tidak diterapkan pada model utama sesuai batasan masalah.")
+
+sep("PREPROCESSING SELESAI — KODE TRAINING DIMULAI DI BAWAH INI")
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BAGIAN 7 — PERSIAPAN DATA TRAINING DAN SPLIT DATA
+# ══════════════════════════════════════════════════════════════════════════════
 
 X = df_skor[SCORE_FEATURES].copy()
 y = df_skor["target"].copy()
@@ -1002,7 +1249,7 @@ axes[1].pie(
 )
 axes[1].set_title("Proporsi Target", fontweight="bold")
 fig.tight_layout()
-simpan_plot(fig, "02_distribusi_target.png")
+simpan_plot(fig, "01_distribusi_target.png")
 
 # Split train-test
 X_train, X_test, y_train, y_test = train_test_split(
@@ -1072,12 +1319,41 @@ split_info = pd.DataFrame([
 ])
 split_info.to_csv(os.path.join(OUTPUT_DIR, "10_info_split_data.csv"), index=False)
 
+# Visualisasi pembagian data train-test-validasi
+split_plot = split_info[split_info["split"].isin(["train_internal", "validasi_internal", "test_holdout"])].copy()
+split_plot["label"] = split_plot["split"].map({
+    "train_internal": "Train Internal",
+    "validasi_internal": "Validasi Internal",
+    "test_holdout": "Test Hold-out",
+})
+fig, ax = plt.subplots(figsize=(11, 5))
+bars = ax.bar(
+    split_plot["label"],
+    split_plot["n_data"],
+    color=[WARNA["primer"], WARNA["oranye"], WARNA["sekunder"]],
+    edgecolor="white",
+)
+ax.set_title("Pembagian Data Train, Validasi, dan Test", fontweight="bold")
+ax.set_ylabel("Jumlah Data")
+for bar, (_, row) in zip(bars, split_plot.iterrows()):
+    ax.text(
+        bar.get_x() + bar.get_width() / 2,
+        bar.get_height() + max(split_plot["n_data"]) * 0.02,
+        f"{int(row['n_data'])}\nLayak {int(row['n_layak'])} | Tidak {int(row['n_tidak'])}",
+        ha="center",
+        va="bottom",
+        fontsize=8,
+        fontweight="bold",
+    )
+fig.tight_layout()
+simpan_plot(fig, "05_pembagian_data_train_test_validasi.png")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
-# BAGIAN 7 — TRAINING CATBOOST
+# BAGIAN 8 — TRAINING CATBOOST (KODE MODEL TETAP)
 # ══════════════════════════════════════════════════════════════════════════════
 
-sep("BAGIAN 6 — TRAINING CATBOOST DENGAN 4 SKOR")
+sep("BAGIAN 8 — TRAINING CATBOOST DENGAN 4 SKOR")
 
 pool_train = Pool(X_tr, y_tr)
 pool_val = Pool(X_val, y_val)
@@ -1131,7 +1407,7 @@ try:
         ax.set_ylabel("F1")
         ax.legend()
         fig.tight_layout()
-        simpan_plot(fig, "03_kurva_training_f1.png")
+        simpan_plot(fig, "06_kurva_training_f1.png")
 except Exception as e:
     print(f"  [INFO] Kurva training dilewati: {e}")
 
@@ -1145,6 +1421,51 @@ sep("BAGIAN 7 — THRESHOLD TUNING DAN EVALUASI AWAL")
 prob_val = model.predict_proba(pool_val)[:, 1]
 best_threshold, best_val_f1_tidak, threshold_df = tune_threshold_f1_tidak(y_val, prob_val)
 threshold_df.to_csv(os.path.join(OUTPUT_DIR, "11_threshold_tuning_validasi.csv"), index=False)
+
+# Visualisasi threshold tuning F1 Tidak Layak
+fig, ax = plt.subplots(figsize=(12, 5))
+ax.plot(
+    threshold_df["threshold"],
+    threshold_df["f1_tidak"],
+    marker="o",
+    markersize=3,
+    linewidth=2,
+    color=WARNA["primer"],
+    label="F1 Tidak Layak",
+)
+ax.plot(
+    threshold_df["threshold"],
+    threshold_df["precision_tidak"],
+    linestyle="--",
+    linewidth=1.5,
+    color=WARNA["oranye"],
+    label="Precision Tidak Layak",
+)
+ax.plot(
+    threshold_df["threshold"],
+    threshold_df["recall_tidak"],
+    linestyle="--",
+    linewidth=1.5,
+    color=WARNA["layak"],
+    label="Recall Tidak Layak",
+)
+ax.axvline(best_threshold, color=WARNA["tidak"], linestyle="--", linewidth=2, label=f"Threshold terbaik = {best_threshold:.2f}")
+ax.scatter([best_threshold], [best_val_f1_tidak], s=80, color=WARNA["tidak"], zorder=5)
+ax.set_title("Threshold Tuning Berdasarkan F1 Tidak Layak", fontweight="bold")
+ax.set_xlabel("Threshold P(Layak)")
+ax.set_ylabel("Nilai Metrik")
+ax.set_ylim(0, 1.05)
+ax.legend()
+ax.text(
+    best_threshold,
+    min(best_val_f1_tidak + 0.06, 1.02),
+    f"F1={best_val_f1_tidak:.4f}",
+    ha="center",
+    fontweight="bold",
+    color=WARNA["tidak"],
+)
+fig.tight_layout()
+simpan_plot(fig, "07_threshold_tuning_f1_tidak_layak.png")
 
 print(f"\n  Threshold default       : 0.50")
 print(f"  Threshold terbaik       : {best_threshold:.2f}")
@@ -1220,7 +1541,29 @@ ax.set_xlabel("Prediksi")
 ax.set_ylabel("Aktual")
 fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 fig.tight_layout()
-simpan_plot(fig, "04_confusion_matrix_test.png")
+simpan_plot(fig, "08_confusion_matrix_test.png")
+
+# Plot ROC Curve test set
+fpr, tpr, roc_thresholds = roc_curve(y_test, prob_test)
+roc_auc_value = safe_roc_auc(y_test, prob_test)
+roc_df = pd.DataFrame({
+    "fpr": fpr,
+    "tpr": tpr,
+    "threshold": roc_thresholds,
+})
+roc_df.to_csv(os.path.join(OUTPUT_DIR, "17_roc_curve_test_data.csv"), index=False)
+
+fig, ax = plt.subplots(figsize=(7, 6))
+ax.plot(fpr, tpr, color=WARNA["primer"], linewidth=2.5, label=f"ROC-AUC = {roc_auc_value:.4f}")
+ax.plot([0, 1], [0, 1], color=WARNA["abu"], linestyle="--", linewidth=1.5, label="Random baseline")
+ax.set_title("ROC Curve — Test Set", fontweight="bold")
+ax.set_xlabel("False Positive Rate")
+ax.set_ylabel("True Positive Rate")
+ax.set_xlim(0, 1)
+ax.set_ylim(0, 1.05)
+ax.legend(loc="lower right")
+fig.tight_layout()
+simpan_plot(fig, "09_roc_curve_test.png")
 
 # Feature importance
 fi = model.get_feature_importance(pool_test, type="PredictionValuesChange")
@@ -1242,7 +1585,147 @@ max_imp = max(temp["importance"].max(), 1e-6)
 for i, v in enumerate(temp["importance"]):
     ax.text(v + max_imp * 0.015, i, f"{v:.3f}", va="center", fontweight="bold")
 fig.tight_layout()
-simpan_plot(fig, "05_feature_importance_4_skor.png")
+simpan_plot(fig, "10_feature_importance_4_skor.png")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BAGIAN 8B — VALIDASI TAMBAHAN UNTUK OUTPUT INFORMASI TRAINING
+# ══════════════════════════════════════════════════════════════════════════════
+
+sep("BAGIAN 8B — VALIDASI TAMBAHAN: K-FOLD, MULTI-RS, DAN GAP")
+
+# K-Fold validation ringkas
+K_FOLD = 5
+skf = StratifiedKFold(n_splits=K_FOLD, shuffle=True, random_state=RANDOM_STATE)
+kfold_rows = []
+
+for fold, (train_idx, test_idx) in enumerate(skf.split(X, y), start=1):
+    X_train_fold = X.iloc[train_idx].copy()
+    X_test_fold = X.iloc[test_idx].copy()
+    y_train_fold = y.iloc[train_idx].copy()
+    y_test_fold = y.iloc[test_idx].copy()
+
+    res_fold = train_catboost_for_check(
+        X_train_fold,
+        y_train_fold,
+        X_test_fold,
+        y_test_fold,
+        random_state=RANDOM_STATE + fold,
+    )
+
+    row = {"fold": fold, "threshold": res_fold["threshold"], "best_val_f1_tidak": res_fold["best_val_f1_tidak"]}
+    row.update(res_fold["test_metrics"])
+    kfold_rows.append(row)
+
+kfold_df = pd.DataFrame(kfold_rows)
+kfold_df.to_csv(os.path.join(OUTPUT_DIR, "18_kfold_validation_detail.csv"), index=False)
+
+kfold_summary = pd.DataFrame([
+    {"metric": "accuracy", "mean": kfold_df["accuracy"].mean(), "std": kfold_df["accuracy"].std(ddof=1), "min": kfold_df["accuracy"].min(), "max": kfold_df["accuracy"].max()},
+    {"metric": "f1_tidak", "mean": kfold_df["f1_tidak"].mean(), "std": kfold_df["f1_tidak"].std(ddof=1), "min": kfold_df["f1_tidak"].min(), "max": kfold_df["f1_tidak"].max()},
+    {"metric": "roc_auc", "mean": kfold_df["roc_auc"].mean(), "std": kfold_df["roc_auc"].std(ddof=1), "min": kfold_df["roc_auc"].min(), "max": kfold_df["roc_auc"].max()},
+])
+kfold_summary.to_csv(os.path.join(OUTPUT_DIR, "19_kfold_validation_summary.csv"), index=False)
+
+fig, ax = plt.subplots(figsize=(11, 6))
+x = np.arange(len(kfold_df))
+width = 0.25
+ax.bar(x - width, kfold_df["accuracy"], width, label="Accuracy", color=WARNA["primer"], edgecolor="white")
+ax.bar(x, kfold_df["f1_tidak"], width, label="F1 Tidak Layak", color=WARNA["oranye"], edgecolor="white")
+ax.bar(x + width, kfold_df["roc_auc"], width, label="ROC-AUC", color=WARNA["layak"], edgecolor="white")
+ax.set_title("K-Fold Validation Metrics", fontweight="bold")
+ax.set_xlabel("Fold")
+ax.set_ylabel("Nilai")
+ax.set_xticks(x)
+ax.set_xticklabels([f"Fold {i}" for i in kfold_df["fold"]])
+ax.set_ylim(0, 1.08)
+ax.legend()
+for i, row in kfold_df.iterrows():
+    for offset, metric in [(-width, "accuracy"), (0, "f1_tidak"), (width, "roc_auc")]:
+        ax.text(i + offset, row[metric] + 0.012, f"{row[metric]:.2f}", ha="center", fontsize=7, fontweight="bold")
+fig.tight_layout()
+simpan_plot(fig, "11_kfold_validation_metrics.png")
+
+# Multi-random-state distribution ringkas
+MULTI_RS = list(range(1, 31))
+multi_rows = []
+
+for rs in MULTI_RS:
+    X_train_rs, X_test_rs, y_train_rs, y_test_rs = train_test_split(
+        X, y, test_size=TEST_SIZE, random_state=rs, stratify=y,
+    )
+    res_rs = train_catboost_for_check(X_train_rs, y_train_rs, X_test_rs, y_test_rs, random_state=rs)
+    row = {"random_state": rs, "threshold": res_rs["threshold"], "best_val_f1_tidak": res_rs["best_val_f1_tidak"]}
+    row.update(res_rs["test_metrics"])
+    multi_rows.append(row)
+
+multi_df = pd.DataFrame(multi_rows)
+multi_df.to_csv(os.path.join(OUTPUT_DIR, "20_multi_random_state_detail.csv"), index=False)
+
+multi_summary = pd.DataFrame([
+    {"metric": "accuracy", "mean": multi_df["accuracy"].mean(), "std": multi_df["accuracy"].std(ddof=1), "min": multi_df["accuracy"].min(), "max": multi_df["accuracy"].max()},
+    {"metric": "f1_tidak", "mean": multi_df["f1_tidak"].mean(), "std": multi_df["f1_tidak"].std(ddof=1), "min": multi_df["f1_tidak"].min(), "max": multi_df["f1_tidak"].max()},
+    {"metric": "roc_auc", "mean": multi_df["roc_auc"].mean(), "std": multi_df["roc_auc"].std(ddof=1), "min": multi_df["roc_auc"].min(), "max": multi_df["roc_auc"].max()},
+])
+multi_summary.to_csv(os.path.join(OUTPUT_DIR, "21_multi_random_state_summary.csv"), index=False)
+
+fig, ax = plt.subplots(figsize=(11, 6))
+box_data = [multi_df["accuracy"].dropna(), multi_df["f1_tidak"].dropna(), multi_df["roc_auc"].dropna()]
+bp = ax.boxplot(box_data, labels=["Accuracy", "F1 Tidak Layak", "ROC-AUC"], patch_artist=True)
+colors = [WARNA["primer"], WARNA["oranye"], WARNA["layak"]]
+for patch, color in zip(bp["boxes"], colors):
+    patch.set_facecolor(color)
+    patch.set_alpha(0.75)
+for median in bp["medians"]:
+    median.set_color("black")
+    median.set_linewidth(2)
+ax.set_title("Distribusi Performa Multi-Random-State", fontweight="bold")
+ax.set_ylabel("Nilai Metrik")
+ax.set_ylim(0, 1.08)
+ax.grid(axis="y", alpha=0.25)
+for i, vals in enumerate(box_data, start=1):
+    ax.text(i, min(vals.mean() + 0.05, 1.04), f"mean={vals.mean():.3f}\nstd={vals.std(ddof=1):.3f}", ha="center", fontsize=8, fontweight="bold")
+fig.tight_layout()
+simpan_plot(fig, "12_multi_random_state_distribution.png")
+
+# Train-test gap analysis untuk model final
+# Gap dihitung sebagai selisih absolut antara metrik train dan test pada model final tuned.
+gap_rows = []
+for metric in ["accuracy", "precision_tidak", "recall_tidak", "f1_tidak", "roc_auc"]:
+    train_val = train_metrics_tuned.get(metric, np.nan)
+    test_val = test_metrics_tuned.get(metric, np.nan)
+    gap = abs(train_val - test_val) if not (pd.isna(train_val) or pd.isna(test_val)) else np.nan
+    if pd.isna(gap):
+        status = "Tidak tersedia"
+    elif gap <= 0.02:
+        status = "Sangat kecil"
+    elif gap <= 0.05:
+        status = "Kecil"
+    elif gap <= 0.10:
+        status = "Sedang"
+    else:
+        status = "Besar"
+    gap_rows.append({"metric": metric, "train_score": train_val, "test_score": test_val, "gap_abs": gap, "status_gap": status})
+
+gap_df = pd.DataFrame(gap_rows)
+gap_df.to_csv(os.path.join(OUTPUT_DIR, "22_train_test_gap_analysis.csv"), index=False)
+
+fig, ax = plt.subplots(figsize=(12, 6))
+x = np.arange(len(gap_df))
+width = 0.35
+ax.bar(x - width/2, gap_df["train_score"], width, label="Train", color=WARNA["primer"], edgecolor="white")
+ax.bar(x + width/2, gap_df["test_score"], width, label="Test", color=WARNA["oranye"], edgecolor="white")
+ax.set_title("Train-Test Gap Analysis", fontweight="bold")
+ax.set_ylabel("Nilai Metrik")
+ax.set_xticks(x)
+ax.set_xticklabels(gap_df["metric"], rotation=20, ha="right")
+ax.set_ylim(0, 1.08)
+ax.legend()
+for i, row in gap_df.iterrows():
+    y_pos = max(row["train_score"], row["test_score"]) + 0.025
+    ax.text(i, min(y_pos, 1.04), f"gap={row['gap_abs']:.3f}\n{row['status_gap']}", ha="center", fontsize=8, fontweight="bold")
+fig.tight_layout()
+simpan_plot(fig, "13_train_test_gap_analysis.png")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1271,10 +1754,8 @@ fitur_final_df.to_csv(os.path.join(OUTPUT_DIR, "15_fitur_final_4_skor.csv"), ind
 # Metadata dibuat cukup lengkap agar app.py, evaluasi, SHAP, robustness, dan ablation
 # nanti bisa membaca pipeline yang sama.
 meta = {
-    "model_variant": "CatBoost Final 4 Skor Data Lama dengan Klasifikasi Pekerjaan",
+    "model_variant": "CatBoost Final 4 Skor Mapping Ketat Mengikuti Dataset",
     "dataset_file": FILE_PATH,
-    "pekerjaan_lama_diklasifikasikan": True,
-    "pekerjaan_lama_audit_csv": os.path.join(OUTPUT_DIR, "00_audit_klasifikasi_pekerjaan_lama.csv"),
     "target_col": TARGET_COL,
     "label_map": LABEL_MAP,
     "label_inv": LABEL_INV,
@@ -1305,6 +1786,10 @@ meta = {
         "n_rows_final": n_total,
         "n_raw_features_after_cleaning": len(RAW_18_FEATURES),
         "n_model_features": len(SCORE_FEATURES),
+        "dtype_validation_report": dtype_validation_path,
+        "dtype_validation_attention_count": int(len(attention_dtype)),
+        "outlier_preprocessing_applied": OUTLIER_PREPROCESSING_APPLIED,
+        "preprocessed_dataset_path": preprocessed_dataset_path,
     },
 
     "random_state": RANDOM_STATE,
@@ -1366,15 +1851,16 @@ with open(os.path.join(OUTPUT_DIR, "16_metadata_ringkas.json"), "w", encoding="u
 
 # Ringkasan akhir
 summary_lines = []
-summary_lines.append("RINGKASAN TRAINING FINAL 4 SKOR — DATA LAMA")
+summary_lines.append("RINGKASAN TRAINING FINAL 4 SKOR")
 summary_lines.append("=" * 92)
 summary_lines.append("")
 summary_lines.append("A. ALUR DATA")
 summary_lines.append("-" * 92)
 summary_lines.append(f"Dataset awal                    : {n_rows_awal} baris × {n_cols_awal} kolom")
+summary_lines.append(f"Laporan validasi tipe data      : {dtype_validation_path}")
+summary_lines.append(f"Kolom perlu perhatian dtype     : {len(attention_dtype)}")
+summary_lines.append("Preprocessing outlier           : Tidak diterapkan pada model utama")
 summary_lines.append("Struktur awal                   : 21 variabel + 1 target")
-summary_lines.append("Dataset sumber                  : DATA LAMA")
-summary_lines.append("Pekerjaan lama                  : diklasifikasikan ke kategori data baru")
 summary_lines.append(f"Duplikasi dihapus               : {duplicate_count} baris")
 summary_lines.append(f"Data setelah hapus duplikasi    : {n_rows_after_dup} baris")
 summary_lines.append(f"Kolom leakage dibuang           : {', '.join(REMOVED_LEAKAGE_COLS)}")
@@ -1431,8 +1917,29 @@ summary_lines.append("- outputs/training/12_metrik_awal_holdout.csv")
 summary_lines.append("- outputs/training/13_classification_report_test.txt")
 summary_lines.append("- outputs/training/14_feature_importance_4_skor.csv")
 summary_lines.append("")
-summary_lines.append("H. CATATAN METODOLOGIS")
+summary_lines.append("H. OUTPUT VISUAL TAMBAHAN")
 summary_lines.append("-" * 92)
+summary_lines.append("- 01_distribusi_target.png")
+summary_lines.append("- 02_ringkasan_pembersihan_data.png")
+summary_lines.append("- 03_ringkasan_seleksi_variabel.png")
+summary_lines.append("- 04_distribusi_4_skor.png")
+summary_lines.append("- 05_pembagian_data_train_test_validasi.png")
+summary_lines.append("- 06_kurva_training_f1.png")
+summary_lines.append("- 07_threshold_tuning_f1_tidak_layak.png")
+summary_lines.append("- 08_confusion_matrix_test.png")
+summary_lines.append("- 09_roc_curve_test.png")
+summary_lines.append("- 10_feature_importance_4_skor.png")
+summary_lines.append("- 11_kfold_validation_metrics.png")
+summary_lines.append("- 12_multi_random_state_distribution.png")
+summary_lines.append("- 13_train_test_gap_analysis.png")
+summary_lines.append("")
+summary_lines.append("I. CATATAN METODOLOGIS")
+summary_lines.append("-" * 92)
+summary_lines.append("Mapping kategori dibuat mengikuti nilai aktual pada dataset.")
+summary_lines.append("Tidak ada kategori tambahan yang tidak terdapat pada dataset.")
+summary_lines.append("Revisi struktur skor untuk menjaga keseimbangan makna antar skor:")
+summary_lines.append("- mampu menyekolahkan anak ditempatkan pada skor_pendidikan_pekerjaan.")
+summary_lines.append("- skor_kemampuan_dasar tetap berisi kebutuhan dasar: makan, gizi, berobat, bahan bakar, dan baju.")
 summary_lines.append("Model final tidak menggunakan 18 variabel mentah secara langsung.")
 summary_lines.append("Model final hanya menggunakan 4 skor komposit.")
 summary_lines.append("Dengan demikian, tidak terjadi double reading antara fitur mentah dan skor.")

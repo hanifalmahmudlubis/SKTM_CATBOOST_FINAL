@@ -1,5 +1,5 @@
 """
-interpretasi_shap.py
+interpretasi_shap_v2_gambar.py
 ====================
 
 Interpretasi SHAP untuk model final CatBoost — Sistem Rekomendasi Kelayakan SKTM
@@ -35,9 +35,10 @@ Urutan fitur WAJIB mengikuti training.py final:
     3. skor_aset_kendaraan
     4. skor_pendidikan_pekerjaan
 
-Pembagian skor final:
+Pembagian skor final mengikuti training terbaru:
     skor_kondisi_hunian:
-        tempat tinggal, atap, dinding, dinding keseluruhan, lantai
+        tempat tinggal, atap, dinding, dinding keseluruhan, lantai,
+        konsumsi listrik
 
     skor_kemampuan_dasar:
         frekuensi makan per hari, mampu beli makan yang bergizi,
@@ -48,8 +49,7 @@ Pembagian skor final:
         punya mobil, punya motor, jumlah kenderaan, kegunaan kenderaan
 
     skor_pendidikan_pekerjaan:
-        pekerjaan, pendidikan tertinggi, mampu menyekolahkan anak,
-        konsumsi listrik
+        pekerjaan, pendidikan tertinggi, mampu menyekolahkan anak
 
 PENTING:
     SHAP asli hanya dihitung pada 4 skor karena model memang hanya membaca 4 skor.
@@ -81,7 +81,7 @@ Cakupan output:
     BAGIAN 11 — Ringkasan TXT
 
 Jalankan:
-    python interpretasi_shap.py
+    python interpretasi_shap_v2_gambar.py
 
 Output:
     outputs/shap/
@@ -121,7 +121,7 @@ if SCRIPT_DIR.name.lower() == "src":
 else:
     BASE_DIR = SCRIPT_DIR
 
-OUTPUT_DIR = BASE_DIR / "outputs" / "shap"
+OUTPUT_DIR = Path(r"C:\Users\MSIGAMING\Documents\POLMED\SKRIPSI\PROGRAM\SKTM_CATBOOST_FINAL\outputs\evaluasi\interpretasishapgambar")
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 MODEL_PATH_CANDIDATES = [
@@ -430,10 +430,7 @@ def map_tempat_tinggal(v: Any) -> float:
 def map_atap(v: Any) -> float:
     return cat_score(v, {
         "seng kualitas baik": 0.0,
-        "genteng": 0.0,
-        "asbes": 0.5,
         "seng kualitas rendah": 1.0,
-        "rumbia": 1.0,
     }, "atap")
 
 
@@ -442,8 +439,6 @@ def map_dinding(v: Any) -> float:
         "tembok kualitas baik": 0.0,
         "tembok kualitas rendah": 0.5,
         "kayu": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding")
 
 
@@ -451,8 +446,6 @@ def map_dinding_keseluruhan(v: Any) -> float:
     return cat_score(v, {
         "beton": 0.0,
         "plester": 1.0,
-        "papan": 1.0,
-        "bambu": 1.0,
     }, "dinding keseluruhan")
 
 
@@ -460,18 +453,12 @@ def map_lantai(v: Any) -> float:
     return cat_score(v, {
         "keramik": 0.0,
         "semen": 1.0,
-        "tanah": 1.0,
-        "papan": 1.0,
     }, "lantai")
 
 
 def map_bahan_bakar(v: Any) -> float:
     return cat_score(v, {
-        "gas 12 kg": 0.0,
-        "lpg 12 kg": 0.0,
-        "gas 5 kg": 0.25,
         "gas 3 kg": 0.5,
-        "minyak tanah": 0.75,
         "kayu bakar": 1.0,
     }, "bahan bakar memasak sehari hari", default=0.5)
 
@@ -498,9 +485,7 @@ def map_listrik(v: Any) -> float:
 def map_tidak_mampu(v: Any, feature: str) -> float:
     return cat_score(v, {
         "iya": 0.0,
-        "ya": 0.0,
         "tidak": 1.0,
-        "tdk": 1.0,
     }, feature)
 
 
@@ -549,7 +534,6 @@ def map_jumlah_kenderaan(v: Any) -> float:
 def map_kegunaan_kenderaan(v: Any) -> float:
     return cat_score(v, {
         "tidak punya kenderaan": 1.0,
-        "tidak punya kendaraan": 1.0,
         "untuk bekerja": 0.5,
         "untuk mobilitas": 0.0,
     }, "kegunaan kenderaan")
@@ -583,13 +567,21 @@ def map_pekerjaan(v: Any) -> float:
 
 
 SCORE_COMPONENTS = {
+    # 1. Kondisi hunian:
+    # Menilai kualitas fisik rumah dan fasilitas dasar hunian.
+    # Konsumsi listrik masuk ke hunian sesuai training terbaru.
     "skor_kondisi_hunian": [
         ("tempat tinggal", map_tempat_tinggal),
         ("atap", map_atap),
         ("dinding", map_dinding),
         ("dinding keseluruhan", map_dinding_keseluruhan),
         ("lantai", map_lantai),
+        ("konsumsi listrik", map_listrik),
     ],
+
+    # 2. Kemampuan dasar:
+    # Mengukur pemenuhan kebutuhan hidup paling dasar:
+    # pangan, kesehatan, bahan bakar memasak, dan sandang.
     "skor_kemampuan_dasar": [
         ("frekuensi makan per hari", map_frekuensi_makan),
         ("mampu beli makan yang bergizi", lambda v: map_tidak_mampu(v, "mampu beli makan yang bergizi")),
@@ -597,25 +589,30 @@ SCORE_COMPONENTS = {
         ("bahan bakar memasak sehari hari", map_bahan_bakar),
         ("mampu beli baju 2x setahun", lambda v: map_tidak_mampu(v, "mampu beli baju 2x setahun")),
     ],
+
+    # 3. Aset kendaraan:
+    # Mengukur kepemilikan aset bergerak atau aset mobilitas.
     "skor_aset_kendaraan": [
         ("punya mobil", lambda v: map_punya_aset(v, "punya mobil")),
         ("punya motor", lambda v: map_punya_aset(v, "punya motor")),
         ("jumlah kenderaan", map_jumlah_kenderaan),
         ("kegunaan kenderaan", map_kegunaan_kenderaan),
     ],
+
+    # 4. Pendidikan dan pekerjaan:
+    # Menggambarkan kapasitas pendidikan keluarga dan stabilitas pekerjaan.
     "skor_pendidikan_pekerjaan": [
         ("pekerjaan", map_pekerjaan),
         ("pendidikan tertinggi", map_pendidikan),
         ("mampu menyekolahkan anak", lambda v: map_tidak_mampu(v, "mampu menyekolahkan anak")),
-        ("konsumsi listrik", map_listrik),
     ],
 }
 
 SCORE_DESCRIPTIONS = {
-    "skor_kondisi_hunian": "mengukur kualitas fisik dan kelayakan tempat tinggal",
-    "skor_kemampuan_dasar": "mengukur pemenuhan kebutuhan dasar: pangan, kesehatan, energi rumah tangga, dan sandang",
+    "skor_kondisi_hunian": "mengukur kualitas fisik rumah dan fasilitas dasar hunian, termasuk konsumsi listrik",
+    "skor_kemampuan_dasar": "mengukur pemenuhan kebutuhan dasar: pangan, kesehatan, bahan bakar memasak, dan sandang",
     "skor_aset_kendaraan": "mengukur kepemilikan aset mobilitas/kendaraan",
-    "skor_pendidikan_pekerjaan": "mengukur kapasitas ekonomi struktural melalui pekerjaan, pendidikan, pendidikan anak, dan konsumsi listrik",
+    "skor_pendidikan_pekerjaan": "mengukur kapasitas pendidikan keluarga dan stabilitas pekerjaan",
 }
 
 
@@ -702,6 +699,24 @@ def load_clean_score_dataset(dataset_path: Path) -> Tuple[pd.DataFrame, pd.DataF
 
     for col in df_raw.select_dtypes(include=["object"]).columns:
         df_raw[col] = df_raw[col].apply(normalisasi_teks)
+
+    # Audit kategori aktual dataset.
+    # Ini memastikan SHAP memakai mapping kategori yang sama dengan training terbaru.
+    kategori_audit_cols = RAW_21_FEATURES + [TARGET_COL]
+    kategori_rows = []
+    for col in kategori_audit_cols:
+        if col in df_raw.columns:
+            for value, count in df_raw[col].value_counts(dropna=False).items():
+                kategori_rows.append({
+                    "kolom": col,
+                    "nilai": value,
+                    "jumlah": int(count),
+                })
+
+    simpan_df(
+        pd.DataFrame(kategori_rows),
+        "S0_audit_kategori_aktual_dataset.csv",
+    )
 
     duplicate_count = int(df_raw.duplicated().sum())
     df_raw[df_raw.duplicated()].to_csv(OUTPUT_DIR / "S0_data_duplikat_dihapus.csv", index=False)
@@ -1723,6 +1738,9 @@ def main():
     ringkasan_lines.append(f"Urutan fitur model      : {', '.join(SCORE_FEATURES)}")
     ringkasan_lines.append("Fitur mentah langsung   : tidak digunakan")
     ringkasan_lines.append("Skor total              : tidak digunakan")
+    ringkasan_lines.append("Struktur skor terbaru   : listrik berada pada skor kondisi hunian")
+    ringkasan_lines.append("Pendidikan anak         : berada pada skor pendidikan-pekerjaan")
+    ringkasan_lines.append("Mapping kategori        : mengikuti nilai aktual dataset")
     ringkasan_lines.append(f"Gaji                    : dibuang")
     ringkasan_lines.append("")
     ringkasan_lines.append("B. METRIK PADA DATA TEST YANG DIINTERPRETASI")
@@ -1804,7 +1822,7 @@ def main():
     ringkasan_path.write_text(ringkasan_text, encoding="utf-8")
 
     print(f"\n  [TXT] Ringkasan SHAP disimpan -> {ringkasan_path}")
-    print("\n  SELESAI — interpretasi_shap.py")
+    print("\n  SELESAI — interpretasi_shap_v2_gambar.py")
 
 
 if __name__ == "__main__":
