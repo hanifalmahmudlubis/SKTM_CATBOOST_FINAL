@@ -127,7 +127,7 @@ FORBIDDEN_FEATURES = [
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Konfigurasi validasi tipe data (audit-only, tanpa mengubah DataFrame)
+# Konfigurasi validasi tipe data 
 # ─────────────────────────────────────────────────────────────────────────────
 EXPECTED_NUMERIC_COLS = [
     "gaji",

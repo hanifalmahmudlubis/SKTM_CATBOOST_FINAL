@@ -1,4 +1,6 @@
 from __future__ import annotations
+import re
+import html
 
 import json
 import time
@@ -34,261 +36,157 @@ except Exception:
 # PAGE CONFIG
 # ══════════════════════════════════════════════════════════════════════════════
 st.set_page_config(
-    page_title="Sistem Rekomendasi SKTM",
+    page_title="Sistem Rekomendasi Kelayakan SKTM",
     page_icon="📋",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 # ══════════════════════════════════════════════════════════════════════════════
-# THEME STATE
+# MODERN WHITE UI — FIXED LIGHT THEME
 # ══════════════════════════════════════════════════════════════════════════════
-if "theme" not in st.session_state:
-    st.session_state.theme = "light"
+THEME_TOKENS = {
+    "light": {
+        "bg": "#FFFFFF", "surface": "#FFFFFF", "side": "#F0F2F6", "side-active": "#FFFFFF",
+        "text": "#1F2937", "strong": "#111827", "muted": "#5B6474", "border": "#E3E6EB",
+        "track": "#E8EBF0", "field": "#FFFFFF", "field-border": "#CDD2DA",
+        "accent": "#1D4ED8", "pos": "#166534", "neg": "#B42318",
+        "pos-text": "#166534", "neg-text": "#9F1C12",
+        "ok-bg": "#E7F6EC", "ok-border": "#B7E2C4", "ok-ink": "#14532D",
+        "no-bg": "#FDECEA", "no-border": "#F1B8B2", "no-ink": "#7A1A10",
+        "warn-bg": "#FFF7E6", "warn-ink": "#713F12",
+        "cm-good": "#DCE7FF", "cm-fn-bg": "#FFF1E0", "cm-fn-ink": "#7C2D12",
+    },
+    "dark": {
+        "bg": "#0F1420", "surface": "#161C2A", "side": "#121826", "side-active": "#1E2638",
+        "text": "#E5E7EB", "strong": "#F9FAFB", "muted": "#A3ABB9", "border": "#2A3244",
+        "track": "#2A3244", "field": "#1B2232", "field-border": "#364056",
+        "accent": "#7AA2FF", "pos": "#4ADE80", "neg": "#F87171",
+        "pos-text": "#86EFAC", "neg-text": "#FCA5A5",
+        "ok-bg": "#12301E", "ok-border": "#1F5133", "ok-ink": "#BBF7D0",
+        "no-bg": "#3A1717", "no-border": "#5C2626", "no-ink": "#FECACA",
+        "warn-bg": "#3A2C12", "warn-ink": "#FDE68A",
+        "cm-good": "#1E2B4D", "cm-fn-bg": "#3A2814", "cm-fn-ink": "#FDBA74",
+    },
+}
 
-def toggle_theme():
-    st.session_state.theme = "dark" if st.session_state.theme == "light" else "light"
 
-# ══════════════════════════════════════════════════════════════════════════════
-# CUSTOM CSS — MODERN DESIGN + DARK/LIGHT MODE
-# ══════════════════════════════════════════════════════════════════════════════
+def is_dark_mode() -> bool:
+    return bool(st.session_state.get("dark_mode", False))
+
+
 def inject_css():
-    is_dark = st.session_state.theme == "dark"
-    bg = "#0f172a" if is_dark else "#f8fafc"
-    card = "#1e293b" if is_dark else "#ffffff"
-    text = "#f1f5f9" if is_dark else "#0f172a"
-    muted = "#94a3b8" if is_dark else "#64748b"
-    border = "#334155" if is_dark else "#e2e8f0"
-    primary = "#3b82f6" if is_dark else "#1e3a5f"
-    success_bg = "#064e3b" if is_dark else "#dcfce7"
-    success_text = "#6ee7b7" if is_dark else "#166534"
-    error_bg = "#450a0a" if is_dark else "#fee2e2"
-    error_text = "#fca5a5" if is_dark else "#991b1b"
-    warning_bg = "#451a03" if is_dark else "#fffbeb"
-    warning_text = "#fcd34d" if is_dark else "#92400e"
-    info_bg = "#172554" if is_dark else "#eff6ff"
-    info_text = "#93c5fd" if is_dark else "#1e40af"
-    input_bg = "#1e293b" if is_dark else "#ffffff"
-    input_border = "#475569" if is_dark else "#d1d5db"
-    hover_bg = "#334155" if is_dark else "#f1f5f9"
+    """Tema terang/gelap. Warna kustom memakai variabel CSS --sk-*; mode dipilih dari sakelar di sidebar."""
+    tokens = THEME_TOKENS["dark" if is_dark_mode() else "light"]
+    css_vars = "".join(f"--sk-{k}:{v};" for k, v in tokens.items())
 
-    st.markdown(f"""
-    <style>
-        :root {{
-            --bg: {bg};
-            --card: {card};
-            --text: {text};
-            --muted: {muted};
-            --border: {border};
-            --primary: {primary};
-            --success-bg: {success_bg};
-            --success-text: {success_text};
-            --error-bg: {error_bg};
-            --error-text: {error_text};
-            --warning-bg: {warning_bg};
-            --warning-text: {warning_text};
-            --info-bg: {info_bg};
-            --info-text: {info_text};
-            --input-bg: {input_bg};
-            --input-border: {input_border};
-            --hover-bg: {hover_bg};
-        }}
+    base_css = """
+        .block-container { padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1100px; }
+        section[data-testid="stSidebar"] .stRadio label { min-height: 40px; align-items: center; }
+        #MainMenu { visibility: hidden; }
+        footer { visibility: hidden; }
 
-        .stApp {{
-            background: var(--bg);
-            color: var(--text);
-        }}
+        .sk-eyebrow { color:var(--sk-accent); font-size:.78rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; margin-bottom:4px; }
+        .sk-title { font-size:2rem; font-weight:700; line-height:1.2; margin:0 0 6px; color:var(--sk-strong); }
+        .sk-sub { color:var(--sk-muted); font-size:1rem; line-height:1.55; margin:0 0 18px; }
+        .sk-muted { color:var(--sk-muted); font-size:.9rem; }
 
-        section[data-testid="stSidebar"] {{
-            background: var(--card);
-            border-right: 1px solid var(--border);
-        }}
+        .sk-pill { display:inline-block; padding:3px 11px; border-radius:999px; font-size:.85rem; font-weight:600; white-space:nowrap; }
+        .sk-ok { background:var(--sk-ok-bg); color:var(--sk-pos-text); }
+        .sk-no { background:var(--sk-no-bg); color:var(--sk-neg-text); }
+        .sk-up { color:var(--sk-pos-text); }
+        .sk-down { color:var(--sk-neg-text); }
 
-        section[data-testid="stSidebar"] .stRadio label {{
-            color: var(--text) !important;
-        }}
+        .sk-brand-logo { width:36px; height:36px; border-radius:9px; background:var(--sk-accent); color:var(--sk-bg); display:grid; place-items:center; font-weight:700; }
 
-        .main .block-container {{
-            padding-top: 1.5rem;
-            padding-left: 2rem;
-            padding-right: 2rem;
-            max-width: 1200px;
-        }}
+        .sk-banner { border-radius:14px; padding:22px 24px; margin:4px 0 14px; }
+        .sk-banner.ok { background:var(--sk-ok-bg); border:1px solid var(--sk-ok-border); color:var(--sk-ok-ink); }
+        .sk-banner.no { background:var(--sk-no-bg); border:1px solid var(--sk-no-border); color:var(--sk-no-ink); }
+        .sk-banner .who { font-size:.92rem; font-weight:600; }
+        .sk-banner .verdict { font-size:1.9rem; font-weight:700; line-height:1.2; margin:2px 0 16px; }
+        .sk-track { position:relative; height:12px; border-radius:6px; background:var(--sk-surface); }
+        .sk-fill { height:12px; border-radius:6px; }
+        .sk-banner.ok .sk-fill { background:var(--sk-pos); }
+        .sk-banner.no .sk-fill { background:var(--sk-neg); }
+        .sk-mark { position:absolute; top:-5px; width:2px; height:22px; background:var(--sk-strong); }
+        .sk-scale { display:flex; justify-content:space-between; font-size:.82rem; margin-top:6px; }
 
-        h1, h2, h3, h4, h5, h6 {{
-            color: var(--text) !important;
-        }}
+        .sk-bar-row { margin-bottom:14px; }
+        .sk-bar-head { display:flex; justify-content:space-between; font-size:.95rem; margin-bottom:5px; }
+        .sk-bar-bg { height:9px; border-radius:5px; background:var(--sk-track); }
+        .sk-bar { height:9px; border-radius:5px; }
+        .sk-bar-note { font-size:.82rem; color:var(--sk-muted); margin-top:3px; }
 
-        .modern-card {{
-            background: var(--card);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 20px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.08);
-            transition: transform 0.2s, box-shadow 0.2s;
-        }}
+        .sk-sec-head { display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:4px; }
+        .sk-sec-title { font-size:1.15rem; font-weight:700; color:var(--sk-strong); }
+        .sk-badge { font-size:.8rem; font-weight:600; padding:3px 10px; border-radius:999px; background:var(--sk-side); color:var(--sk-text); white-space:nowrap; }
+        .sk-badge.done { background:var(--sk-ok-bg); color:var(--sk-pos-text); }
 
-        .modern-card:hover {{
-            transform: translateY(-2px);
-            box-shadow: 0 8px 25px rgba(0,0,0,0.12);
-        }}
+        .sk-dl dt { font-size:.8rem; color:var(--sk-muted); }
+        .sk-dl dd { margin:0 0 10px; font-size:.95rem; }
 
-        .section-header {{
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 12px 16px;
-            background: var(--card);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            margin-bottom: 16px;
-            font-weight: 700;
-            font-size: 0.95rem;
-            color: var(--text);
-        }}
+        .sk-cm { display:grid; grid-template-columns:120px 1fr 1fr; gap:6px; font-size:.9rem; }
+        .sk-cm div { border-radius:8px; padding:12px; text-align:center; }
+        .sk-cm b { font-size:1.35rem; }
+        .sk-cm .good { background:var(--sk-cm-good); color:var(--sk-text); }
+        .sk-cm .fp { background:var(--sk-no-bg); color:var(--sk-neg-text); }
+        .sk-cm .fn { background:var(--sk-cm-fn-bg); color:var(--sk-cm-fn-ink); }
+    """
 
-        .section-header .icon {{
-            font-size: 1.2rem;
-        }}
+    # Komponen bawaan Streamlit mengikuti tema bawaan (terang), jadi untuk mode
+    # gelap warnanya ditimpa di sini.
+    dark_css = """
+        .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] { background: var(--sk-bg); color: var(--sk-text); }
+        [data-testid="stHeader"] { background: var(--sk-bg); }
+        [data-testid="stHeader"] button, [data-testid="stHeader"] svg { color: var(--sk-text); fill: var(--sk-text); }
+        section[data-testid="stSidebar"] { background: var(--sk-side); }
+        section[data-testid="stSidebar"] * { color: var(--sk-text); }
+        .stApp p, .stApp li, .stApp label, .stApp span, .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+        [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] p, [data-testid="stCaptionContainer"] {
+            color: var(--sk-text);
+        }
+        [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: var(--sk-muted); }
+        .stApp hr { border-color: var(--sk-border); }
 
-        .section-header .line {{
-            flex: 1;
-            height: 1px;
-            background: var(--border);
-            margin-left: 8px;
-        }}
+        [data-testid="stVerticalBlockBorderWrapper"] { border-color: var(--sk-border) !important; background: var(--sk-surface); }
+        [data-testid="stExpander"] details { border-color: var(--sk-border); background: var(--sk-surface); }
+        [data-testid="stExpander"] summary:hover { color: var(--sk-accent); }
+        [data-testid="stMetricValue"], [data-testid="stMetricLabel"] p { color: var(--sk-text); }
+        [data-testid="stMetricDelta"] { color: var(--sk-muted) !important; }
 
-        .result-box {{
-            border-radius: 12px;
-            padding: 24px;
-            margin: 16px 0;
-            text-align: center;
-        }}
+        .stTextInput input, .stTextArea textarea, .stNumberInput input,
+        .stSelectbox [data-baseweb="select"] > div, [data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="base-input"] {
+            background: var(--sk-field) !important; color: var(--sk-text) !important; border-color: var(--sk-field-border) !important;
+        }
+        .stTextInput input::placeholder, .stTextArea textarea::placeholder { color: var(--sk-muted) !important; }
+        [data-baseweb="popover"] ul, [data-baseweb="menu"], [data-baseweb="popover"] li { background: var(--sk-surface) !important; color: var(--sk-text) !important; }
+        [data-baseweb="popover"] li:hover { background: var(--sk-side-active) !important; }
+        [data-baseweb="popover"] > div, [data-testid="stPopoverBody"] { background: var(--sk-surface) !important; color: var(--sk-text); border-color: var(--sk-border) !important; }
 
-        .result-layak {{
-            background: var(--success-bg);
-            border: 2px solid var(--success-text);
-            color: var(--success-text);
-        }}
+        button[kind="secondary"], button[kind="secondaryFormSubmit"], [data-testid="stBaseButton-secondary"],
+        [data-testid="stBaseButton-segmented_control"], [data-testid="stPopover"] button {
+            background: var(--sk-field) !important; color: var(--sk-text) !important; border-color: var(--sk-field-border) !important;
+        }
+        [data-testid="stBaseButton-segmented_controlActive"] {
+            background: var(--sk-cm-good) !important; color: var(--sk-accent) !important; border-color: var(--sk-accent) !important;
+        }
+        button:disabled, [data-testid^="stBaseButton"]:disabled { opacity: .6; }
 
-        .result-tidak {{
-            background: var(--error-bg);
-            border: 2px solid var(--error-text);
-            color: var(--error-text);
-        }}
+        .stTabs [data-baseweb="tab-list"] { border-bottom-color: var(--sk-border); }
+        .stTabs [data-baseweb="tab"] { color: var(--sk-muted); background: transparent; }
+        .stTabs [aria-selected="true"] { color: var(--sk-accent) !important; }
 
-        .score-card {{
-            background: var(--card);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            padding: 16px;
-            text-align: center;
-            border-top: 4px solid var(--primary);
-        }}
+        [data-testid="stAlert"] { background: var(--sk-warn-bg); color: var(--sk-warn-ink); }
+        [data-testid="stAlert"] * { color: inherit; }
 
-        .score-card .value {{
-            font-size: 1.8rem;
-            font-weight: 800;
-            color: var(--text);
-        }}
+        /* Tabel digambar di canvas dan tidak membaca CSS; dibalik warnanya agar gelap. */
+        [data-testid="stDataFrame"] { filter: invert(0.92) hue-rotate(180deg); }
+    """
 
-        .score-card .label {{
-            font-size: 0.8rem;
-            color: var(--muted);
-            margin-top: 4px;
-        }}
-
-        .component-line {{
-            background: var(--bg);
-            border-left: 3px solid var(--primary);
-            padding: 10px 14px;
-            margin-bottom: 8px;
-            border-radius: 0 8px 8px 0;
-            font-size: 0.9rem;
-            color: var(--text);
-        }}
-
-        .component-line .rule {{
-            font-size: 0.8rem;
-            color: var(--muted);
-            margin-top: 4px;
-        }}
-
-        .stSelectbox > div > div, .stTextInput > div > div, .stTextArea > div > div {{
-            background: var(--input-bg) !important;
-            border-color: var(--input-border) !important;
-            border-radius: 8px !important;
-        }}
-
-        .stSelectbox > div > div > div, .stTextInput > div > div > div {{
-            color: var(--text) !important;
-        }}
-
-        .stButton > button {{
-            border-radius: 8px !important;
-            font-weight: 600 !important;
-            transition: all 0.2s !important;
-        }}
-
-        .stButton > button:hover {{
-            transform: translateY(-1px);
-            box-shadow: 0 4px 12px rgba(0,0,0,0.15) !important;
-        }}
-
-        div[data-testid="stDataFrame"] {{
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            overflow: hidden;
-        }}
-
-        [data-testid="stExpander"] {{
-            background: var(--card);
-            border: 1px solid var(--border) !important;
-            border-radius: 10px !important;
-            margin-bottom: 10px;
-        }}
-
-        .stTabs [data-baseweb="tab-list"] {{
-            gap: 4px;
-            border-bottom: 1px solid var(--border);
-        }}
-
-        .stTabs [data-baseweb="tab"] {{
-            border-radius: 8px 8px 0 0 !important;
-            padding: 8px 16px !important;
-            font-weight: 500 !important;
-            color: var(--muted) !important;
-        }}
-
-        .stTabs [data-baseweb="tab"][aria-selected="true"] {{
-            color: var(--primary) !important;
-            border-bottom: 2px solid var(--primary) !important;
-        }}
-
-        .stWarning, .stInfo, .stSuccess, .stError {{
-            border-radius: 10px !important;
-            border: none !important;
-        }}
-
-        #MainMenu {{visibility: hidden;}}
-        footer {{visibility: hidden;}}
-        header {{visibility: hidden;}}
-
-        ::-webkit-scrollbar {{
-            width: 8px;
-        }}
-        ::-webkit-scrollbar-track {{
-            background: var(--bg);
-        }}
-        ::-webkit-scrollbar-thumb {{
-            background: var(--border);
-            border-radius: 4px;
-        }}
-        ::-webkit-scrollbar-thumb:hover {{
-            background: var(--muted);
-        }}
-    </style>
-    """, unsafe_allow_html=True)
+    st.markdown(
+        f"<style>:root{{{css_vars}}}{base_css}{dark_css if is_dark_mode() else ''}</style>",
+        unsafe_allow_html=True,
+    )
 
 inject_css()
 
@@ -333,7 +231,7 @@ ROBUSTNESS_CANDIDATES = [
 ]
 
 LABEL_INV = {1: "Layak", 0: "Tidak Layak"}
-DEFAULT_THRESHOLD = 0.50
+DEFAULT_THRESHOLD = 0.53
 
 SCORE_FEATURES = ["skor_kondisi_hunian", "skor_kemampuan_dasar", "skor_aset_kendaraan", "skor_pendidikan_pekerjaan"]
 SCORE_TITLES = {
@@ -349,28 +247,110 @@ SCORE_DESCRIPTIONS = {
     "skor_pendidikan_pekerjaan": "Kapasitas pendidikan keluarga dan stabilitas pekerjaan.",
 }
 
+# Label form menggunakan Bahasa Indonesia yang lebih baku.
+# Nilai yang dikirim ke fungsi scoring tetap dinormalisasi melalui FORM_VALUE_NORMALIZATION
+# sehingga kompatibel dengan mapping/model lama.
 PILIHAN = {
-    "pekerjaan": ["buruh", "karyawan", "keamanan", "mandor", "pedagang", "pekerja jasa", "pekerja lepas", "pemulung", "pengemudi", "sektor agro", "tukang"],
-    "gaji": ["0-500000", "500001-1000000", "1000001-1500000", "1500001-2000000", ">2000000"],
-    "gaji untuk makan": ["iya", "tidak"],
-    "tempat tinggal": ["menumpang", "menyewa", "milik sendiri"],
-    "atap": ["seng kualitas rendah", "seng kualitas baik"],
-    "dinding": ["kayu", "tembok kualitas rendah", "tembok kualitas baik"],
-    "dinding keseluruhan": ["plester", "beton"],
-    "lantai": ["semen", "keramik"],
-    "konsumsi listrik": ["0-450", "451-900", ">900"],
-    "mampu berobat": ["tidak", "iya"],
-    "pendidikan tertinggi": ["sd", "smp", "sma", "smk", "d3", "s1"],
-    "mampu menyekolahkan anak": ["tidak", "iya"],
-    "anggota keluarga penerima beasiswa": ["tidak", "iya"],
-    "frekuensi makan per hari": ["≤2 kali", "3 kali atau lebih"],
-    "mampu beli makan yang bergizi": ["tidak", "iya"],
-    "punya mobil": ["tidak", "iya"],
-    "punya motor": ["tidak", "iya"],
-    "kegunaan kenderaan": ["tidak punya kenderaan", "untuk bekerja", "untuk mobilitas"],
+    "pekerjaan": ["Buruh", "Karyawan", "Petugas Keamanan", "Mandor", "Pedagang", "Pekerja Jasa", "Pekerja Lepas", "Pemulung", "Pengemudi", "Sektor Agro", "Tukang"],
+    "gaji": ["Rp0–Rp500.000", "Rp500.001–Rp1.000.000", "Rp1.000.001–Rp1.500.000", "Rp1.500.001–Rp2.000.000", "> Rp2.000.000"],
+    "gaji untuk makan": ["Ya", "Tidak"],
+    "tempat tinggal": ["Menumpang", "Menyewa", "Milik Sendiri"],
+    "atap": ["Seng Kualitas Rendah", "Seng Kualitas Baik"],
+    "dinding": ["Kayu", "Tembok Kualitas Rendah", "Tembok Kualitas Baik"],
+    "dinding keseluruhan": ["Plester", "Beton"],
+    "lantai": ["Semen", "Keramik"],
+    "konsumsi listrik": ["0–450 VA", "451–900 VA", "> 900 VA"],
+    "mampu berobat": ["Tidak", "Ya"],
+    "pendidikan tertinggi": ["SD", "SMP", "SMA", "SMK", "D3", "S1"],
+    "mampu menyekolahkan anak": ["Tidak", "Ya"],
+    "anggota keluarga penerima beasiswa": ["Tidak", "Ya"],
+    "frekuensi makan per hari": ["≤ 2 kali", "3 kali atau lebih"],
+    "mampu beli makan yang bergizi": ["Tidak", "Ya"],
+    "punya mobil": ["Tidak", "Ya"],
+    "punya motor": ["Tidak", "Ya"],
+    "kegunaan kenderaan": ["Tidak memiliki kendaraan", "Untuk bekerja", "Untuk mobilitas"],
     "jumlah kenderaan": ["0 kendaraan", "1 kendaraan", "2 kendaraan atau lebih"],
-    "mampu beli baju 2x setahun": ["tidak", "iya"],
-    "bahan bakar memasak sehari hari": ["kayu bakar", "gas 3 kg"],
+    "mampu beli baju 2x setahun": ["Tidak", "Ya"],
+    "bahan bakar memasak sehari hari": ["Kayu bakar", "Gas 3 kg"],
+}
+
+FORM_DISPLAY_NAMES = {
+    "nama": "Nama Lengkap Pemohon",
+    "nik": "NIK",
+    "alamat": "Alamat Lengkap",
+    "pekerjaan": "Pekerjaan",
+    "gaji": "Gaji",
+    "gaji untuk makan": "Gaji untuk Makan",
+    "tempat tinggal": "Tempat Tinggal",
+    "atap": "Atap",
+    "dinding": "Dinding",
+    "dinding keseluruhan": "Dinding Keseluruhan",
+    "lantai": "Lantai",
+    "konsumsi listrik": "Konsumsi Listrik",
+    "mampu berobat": "Mampu Berobat",
+    "pendidikan tertinggi": "Pendidikan Tertinggi",
+    "mampu menyekolahkan anak": "Mampu Menyekolahkan Anak",
+    "anggota keluarga penerima beasiswa": "Anggota Keluarga Penerima Beasiswa",
+    "frekuensi makan per hari": "Frekuensi Makan per Hari",
+    "mampu beli makan yang bergizi": "Mampu Membeli Makanan Bergizi",
+    "punya mobil": "Kepemilikan Mobil",
+    "punya motor": "Kepemilikan Motor",
+    "kegunaan kenderaan": "Kegunaan Kendaraan",
+    "jumlah kenderaan": "Jumlah Kendaraan",
+    "mampu beli baju 2x setahun": "Mampu Membeli Baju 2 Kali Setahun",
+    "bahan bakar memasak sehari hari": "Bahan Bakar Memasak Sehari-hari",
+}
+
+FORM_VALUE_NORMALIZATION = {
+    "ya": "iya",
+    "tidak": "tidak",
+    "petugas keamanan": "keamanan",
+    "menumpang": "menumpang",
+    "menyewa": "menyewa",
+    "milik sendiri": "milik sendiri",
+    "seng kualitas rendah": "seng kualitas rendah",
+    "seng kualitas baik": "seng kualitas baik",
+    "kayu": "kayu",
+    "tembok kualitas rendah": "tembok kualitas rendah",
+    "tembok kualitas baik": "tembok kualitas baik",
+    "plester": "plester",
+    "beton": "beton",
+    "semen": "semen",
+    "keramik": "keramik",
+    "tidak memiliki kendaraan": "tidak punya kenderaan",
+    "untuk bekerja": "untuk bekerja",
+    "untuk mobilitas": "untuk mobilitas",
+    "0 kendaraan": "0 kendaraan",
+    "1 kendaraan": "1 kendaraan",
+    "2 kendaraan atau lebih": "2 kendaraan atau lebih",
+    "kayu bakar": "kayu bakar",
+    "gas 3 kg": "gas 3 kg",
+    "buruh": "buruh",
+    "karyawan": "karyawan",
+    "mandor": "mandor",
+    "pedagang": "pedagang",
+    "pekerja jasa": "pekerja jasa",
+    "pekerja lepas": "pekerja lepas",
+    "pemulung": "pemulung",
+    "pengemudi": "pengemudi",
+    "sektor agro": "sektor agro",
+    "tukang": "tukang",
+    "sd": "sd",
+    "smp": "smp",
+    "sma": "sma",
+    "smk": "smk",
+    "d3": "d3",
+    "s1": "s1",
+    "0–450 va": "0-450",
+    "451–900 va": "451-900",
+    "> 900 va": ">900",
+    "rp0–rp500.000": "0-500000",
+    "rp500.001–rp1.000.000": "500001-1000000",
+    "rp1.000.001–rp1.500.000": "1000001-1500000",
+    "rp1.500.001–rp2.000.000": "1500001-2000000",
+    "> rp2.000.000": ">2000000",
+    "≤ 2 kali": "≤2 kali",
+    "3 kali atau lebih": "3 kali atau lebih",
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -693,23 +673,6 @@ def predict(X: pd.DataFrame) -> Dict[str, Any]:
 # ══════════════════════════════════════════════════════════════════════════════
 # DATABASE (EXCEL — 2 SHEETS: PEMOHON & ANALISIS)
 # ══════════════════════════════════════════════════════════════════════════════
-# Penyimpanan fisik:
-#   app_data/database_sktm.xlsx
-#
-# Sheet 1: pemohon
-#   Menyimpan identitas + seluruh data administrasi/form pemohon.
-#
-# Sheet 2: analisis
-#   Menyimpan hasil prediksi, probabilitas, threshold, 4 skor, detail skor,
-#   dan SHAP. Relasi: analisis.pemohon_id -> pemohon.pemohon_id.
-#
-# Catatan:
-# - UI aplikasi tetap memakai fungsi read_db(), row_by_id(), dan row_to_objects()
-#   seperti sebelumnya. Fungsi-fungsi tersebut sekarang membentuk VIEW gabungan
-#   dari dua sheet Excel agar bagian desain/UI lain tidak perlu diubah.
-# - Bila file Excel belum ada tetapi CSV lama masih ada, data lama dimigrasikan
-#   otomatis satu kali ke dua sheet Excel.
-# ══════════════════════════════════════════════════════════════════════════════
 
 PEMOHON_COLS = [
     "pemohon_id",
@@ -782,7 +745,7 @@ ANALISIS_NUMERIC_COLS = [
 ]
 
 # Struktur VIEW gabungan yang tetap dipakai oleh halaman Dashboard, Riwayat,
-# Detail Database, dialog detail, dan PDF. Ini bukan sheet ketiga.
+# Detail Basis Data, dialog detail, dan PDF. Ini bukan tabel ketiga.
 COLS = [
     "analysis_id", "created_at", "nama", "nik", "alamat",
     "analysis_started_at", "analysis_completed_at",
@@ -1014,7 +977,7 @@ def _migrate_legacy_csv() -> Tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def init_db() -> None:
-    """Membuat workbook Excel dengan dua sheet bila belum tersedia."""
+    """Membuat workbook Excel dengan dua tabel bila belum tersedia."""
     if DATABASE_XLSX.exists():
         return
 
@@ -1024,8 +987,8 @@ def init_db() -> None:
 
 def read_db() -> pd.DataFrame:
     """
-    Membaca dua sheet Excel lalu menghasilkan VIEW gabungan untuk kebutuhan UI.
-    VIEW ini hanya DataFrame di memori, bukan sheet/tabel ketiga.
+    Membaca dua tabel Excel lalu menghasilkan VIEW gabungan untuk kebutuhan UI.
+    VIEW ini hanya DataFrame di memori, bukan tabel/tabel ketiga.
     """
     pemohon_df, analisis_df = _read_excel_tables()
 
@@ -1040,7 +1003,7 @@ def read_db() -> pd.DataFrame:
     )
 
     # input_json dibuat secara dinamis agar UI lama tetap berjalan tanpa
-    # menyimpan data pemohon dua kali di sheet analisis.
+    # menyimpan data pemohon dua kali di tabel analisis.
     merged["input_json"] = merged.apply(
         lambda row: json.dumps(_input_from_row(row), ensure_ascii=False),
         axis=1,
@@ -1056,14 +1019,14 @@ def read_db() -> pd.DataFrame:
 
 # ══════════════════════════════════════════════════════════════════════════════
 # REVISI DOSEN: PENYIMPANAN WAKTU KOMPUTASI DATA BARU
-# Field waktu yang disimpan pada sheet "analisis":
+# Field waktu yang disimpan pada tabel "analisis":
 # - analysis_started_at: timestamp ketika proses analisis dimulai.
 # - analysis_completed_at: timestamp ketika hasil selesai diproses dan disimpan.
 # - score_processing_seconds: waktu pembentukan empat skor komposit.
 # - model_processing_seconds: waktu prediksi CatBoost sekaligus SHAP lokal.
-# - database_processing_seconds: waktu penyimpanan awal ke file Excel.
+# - database_processing_seconds: waktu penyimpanan awal ke database.
 # - total_processing_seconds: total proses dari data mulai dihitung sampai hasil
-#   pertama kali berhasil disimpan ke Excel.
+#   pertama kali berhasil disimpan.
 # Pengukuran menggunakan time.perf_counter() karena lebih presisi untuk runtime.
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -1124,7 +1087,7 @@ def save_analysis(
         total_seconds = score_seconds + model_seconds + database_seconds
 
     # Simpan hasil pengukuran ke baris analisis agar dapat dilihat kembali
-    # melalui halaman Riwayat Analisis maupun Detail Database.
+    # melalui halaman Riwayat Analisis maupun Detail Basis Data.
     mask = analisis_df["analysis_id"].astype(str) == str(aid)
     analisis_df.loc[mask, "analysis_completed_at"] = completed_at
     analisis_df.loc[mask, "database_processing_seconds"] = database_seconds
@@ -1554,72 +1517,67 @@ def importance_load():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# UI COMPONENTS
+# UI — KOMPONEN DASAR
+# Hanya lapisan tampilan. Skoring, model, threshold, SHAP, database, PDF, dan
+# pengukuran waktu komputasi tetap memakai fungsi di atas tanpa perubahan.
 # ══════════════════════════════════════════════════════════════════════════════
 
-def modern_header(title: str, subtitle: str = ""):
-    is_dark = st.session_state.theme == "dark"
-    text_color = "#f1f5f9" if is_dark else "#0f172a"
-    sub_color = "#94a3b8" if is_dark else "#64748b"
-    st.markdown(f"""
-    <div style="margin-bottom: 4px;">
-        <h1 style="color: {text_color}; font-size: 1.6rem; font-weight: 700; margin: 0;">
-            {title}
-        </h1>
-    </div>
-    """, unsafe_allow_html=True)
-    if subtitle:
-        st.markdown(f"""
-        <div style="color: {sub_color}; font-size: 0.9rem; margin-bottom: 16px;">
-            {subtitle}
-        </div>
-        """, unsafe_allow_html=True)
-    st.markdown("<hr style='margin: 8px 0 20px 0; border-color: var(--border);'>", unsafe_allow_html=True)
+PAGES = ["Dashboard", "Pengajuan Baru", "Data Pengajuan", "Tentang Model"]
+PAGE_ICONS = {
+    "Dashboard": ":material/dashboard:",
+    "Pengajuan Baru": ":material/edit_note:",
+    "Data Pengajuan": ":material/table_view:",
+    "Tentang Model": ":material/info:",
+}
+NEAR_THRESHOLD_MARGIN = 0.05  # selisih probabilitas yang dianggap "dekat batas"
 
-def result_card(result: Dict[str, Any]):
-    lbl = result["prediction_label"]
-    prob_layak = result["prob_layak"]
-    prob_tidak = result["prob_tidak"]
-    note = result.get("decision_reason", "")
-
-    if lbl == "Layak":
-        css_class = "result-layak"
-        icon = "✅"
-        status = "LAYAK"
-    else:
-        css_class = "result-tidak"
-        icon = "❌"
-        status = "TIDAK LAYAK"
-
-    st.markdown(f"""
-    <div class="result-box {css_class}">
-        <div style="font-size: 1.1rem; margin-bottom: 8px;">{icon} <strong>HASIL PREDIKSI: {status}</strong></div>
-        <div style="display: flex; justify-content: center; gap: 32px; flex-wrap: wrap;">
-            <div>
-                <div style="font-size: 0.75rem; opacity: 0.8; margin-bottom: 2px;">Probabilitas Layak</div>
-                <div style="font-size: 1.2rem; font-weight: 700;">{prob_layak:.2%}</div>
-            </div>
-            <div>
-                <div style="font-size: 0.75rem; opacity: 0.8; margin-bottom: 2px;">Probabilitas Tidak Layak</div>
-                <div style="font-size: 1.2rem; font-weight: 700;">{prob_tidak:.2%}</div>
-            </div>
-            <div>
-                <div style="font-size: 0.75rem; opacity: 0.8; margin-bottom: 2px;">Threshold</div>
-                <div style="font-size: 1.2rem; font-weight: 700;">{result['threshold']:.2f}</div>
-            </div>
-        </div>
-        <div style="margin-top: 12px; font-size: 0.82rem; opacity: 0.92;">
-            {note}
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
+SCORE_SHORT_NOTES = {
+    "skor_kondisi_hunian": "Rumah, atap, dinding, lantai, listrik",
+    "skor_kemampuan_dasar": "Pangan, berobat, bahan bakar, sandang",
+    "skor_aset_kendaraan": "Mobil, motor, jumlah, kegunaan",
+    "skor_pendidikan_pekerjaan": "Pekerjaan, pendidikan, sekolah anak",
+}
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# REVISI DOSEN: TAMPILAN WAKTU KOMPUTASI ANALISIS
-# Bagian ini hanya menambahkan informasi waktu proses pada hasil analisis.
-# Desain, form, model, threshold, SHAP, PDF, dan fungsi lain tidak diubah.
-# ══════════════════════════════════════════════════════════════════════════════
+def esc(v: Any) -> str:
+    """Escape teks pengguna sebelum disisipkan ke HTML."""
+    return html.escape("" if v is None else str(v))
+
+
+def go(page: str):
+    """Callback navigasi; dipanggil sebelum widget menu dibuat ulang."""
+    st.session_state["nav"] = page
+
+
+def modern_header(title: str, subtitle: str = "", eyebrow: str = "SKTM Cerdas"):
+    st.markdown(
+        f"<div class='sk-eyebrow'>{esc(eyebrow)}</div>"
+        f"<div class='sk-title'>{esc(title)}</div>"
+        + (f"<p class='sk-sub'>{esc(subtitle)}</p>" if subtitle else ""),
+        unsafe_allow_html=True,
+    )
+
+
+def status_pill(label: str) -> str:
+    ok = str(label).strip().lower() == "layak"
+    return f"<span class='sk-pill {'sk-ok' if ok else 'sk-no'}'>{'Layak' if ok else 'Tidak Layak'}</span>"
+
+
+def is_near_threshold(prob_layak: float, th: float) -> bool:
+    return abs(float(prob_layak) - float(th)) < NEAR_THRESHOLD_MARGIN
+
+
+def bar_html(label: str, value_text: str, pct: float, color: str = "var(--sk-accent)", note: str = "") -> str:
+    pct = max(0.0, min(100.0, float(pct)))
+    return (
+        "<div class='sk-bar-row'>"
+        f"<div class='sk-bar-head'><span style='font-weight:600'>{esc(label)}</span>"
+        f"<span style='font-variant-numeric:tabular-nums'>{esc(value_text)}</span></div>"
+        f"<div class='sk-bar-bg'><div class='sk-bar' style='width:{pct:.1f}%;background:{color}'></div></div>"
+        + (f"<div class='sk-bar-note'>{esc(note)}</div>" if note else "")
+        + "</div>"
+    )
+
 
 def format_processing_duration(seconds: Any) -> str:
     """Menampilkan runtime dalam milidetik atau detik agar mudah dibaca."""
@@ -1630,333 +1588,423 @@ def format_processing_duration(seconds: Any) -> str:
 
 
 def processing_time_summary(result: Dict[str, Any]):
-    """Menampilkan timestamp dan rincian waktu komputasi satu data baru."""
+    """REVISI DOSEN: timestamp dan rincian waktu komputasi satu data baru."""
     total_seconds = safe_float(result.get("total_processing_seconds"), 0.0)
     if total_seconds <= 0:
+        st.caption("Data waktu komputasi tidak tersedia untuk pengajuan ini.")
         return
-
-    st.markdown("""
-    <div class="section-header">
-        <span class="icon">⏱️</span>
-        <span>Waktu Komputasi Data Baru</span>
-        <span class="line"></span>
-    </div>
-    """, unsafe_allow_html=True)
-
     started_at = result.get("analysis_started_at", "-") or "-"
     completed_at = result.get("analysis_completed_at", "-") or "-"
     st.caption(f"Mulai: {started_at}  •  Selesai: {completed_at}")
-
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric(
-        "Pembentukan 4 Skor",
-        format_processing_duration(result.get("score_processing_seconds", 0.0)),
-    )
-    c2.metric(
-        "Prediksi + SHAP",
-        format_processing_duration(result.get("model_processing_seconds", 0.0)),
-    )
-    c3.metric(
-        "Simpan ke Excel",
-        format_processing_duration(result.get("database_processing_seconds", 0.0)),
-    )
-    c4.metric(
-        "Total Proses Analisis",
-        format_processing_duration(total_seconds),
-    )
+    c1.metric("Pembentukan 4 skor", format_processing_duration(result.get("score_processing_seconds", 0.0)))
+    c2.metric("Prediksi + SHAP", format_processing_duration(result.get("model_processing_seconds", 0.0)))
+    c3.metric("Penyimpanan data", format_processing_duration(result.get("database_processing_seconds", 0.0)))
+    c4.metric("Total proses", format_processing_duration(total_seconds))
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# REVISI DOSEN: ALUR DATA BARU PADA HALAMAN RINGKASAN MODEL
-# Menjelaskan perjalanan satu data baru sejak diinput sampai menghasilkan
-# rekomendasi dan disimpan. Hanya menambah isi halaman Ringkasan Model.
-# ══════════════════════════════════════════════════════════════════════════════
+def pdf_file_name(inp: Dict[str, Any], aid: Optional[str]) -> str:
+    name = str(inp.get("nama", "pemohon")).strip().replace(" ", "_").lower() or "pemohon"
+    return f"draft_sktm_{name}_{aid or 'baru'}.pdf"
 
-def render_model_process_flow():
-    """Menampilkan tahapan pengolahan satu data pemohon baru secara berurutan."""
-    st.markdown("""
-    <div class="section-header">
-        <span class="icon">🔄</span>
-        <span>Alur Komputasi Data Pemohon Baru</span>
-        <span class="line"></span>
-    </div>
-    """, unsafe_allow_html=True)
 
-    steps = [
-        ("1", "Data Baru Masuk", "Petugas mengisi identitas dan data sosial-ekonomi pemohon pada formulir."),
-        ("2", "Validasi Input", "Sistem memeriksa seluruh field wajib sebelum proses dilanjutkan."),
-        ("3", "Mapping Kategori", "Delapan belas variabel model dikonversi menjadi skor komponen numerik 0–1."),
-        ("4", "Pembentukan 4 Skor", "Komponen diringkas menjadi skor hunian, kemampuan dasar, aset, serta pendidikan-pekerjaan."),
-        ("5", "Prediksi CatBoost", "Empat skor masuk ke model untuk menghasilkan P(Layak) dan P(Tidak Layak)."),
-        ("6", "Keputusan Threshold", f"P(Layak) dibandingkan dengan threshold {threshold():.2f} untuk menentukan Layak atau Tidak Layak."),
-        ("7", "Interpretasi SHAP", "Sistem menghitung kontribusi setiap skor terhadap hasil prediksi pemohon."),
-        ("8", "Output dan Penyimpanan", "Hasil, probabilitas, SHAP, timestamp, serta waktu komputasi ditampilkan dan disimpan ke Excel."),
-    ]
-
-    for row_start in range(0, len(steps), 4):
-        cols = st.columns(4)
-        for col, (number, title, description) in zip(cols, steps[row_start:row_start + 4]):
-            with col:
-                st.markdown(f"""
-                <div class="modern-card" style="min-height:190px;">
-                    <div style="font-size:1.35rem;font-weight:900;margin-bottom:8px;">{number}</div>
-                    <div style="font-weight:800;margin-bottom:8px;">{title}</div>
-                    <div style="font-size:.82rem;color:var(--muted);line-height:1.45;">{description}</div>
-                </div>
-                """, unsafe_allow_html=True)
-        if row_start + 4 < len(steps):
-            st.markdown("<div style='text-align:center;font-size:1.6rem;margin:8px 0;'>↓</div>", unsafe_allow_html=True)
-
-    st.caption(
-        "Waktu komputasi mulai dihitung setelah input dinyatakan lengkap, "
-        "kemudian berhenti setelah hasil analisis pertama kali berhasil disimpan ke Excel."
-    )
-
-def score_cards_modern(X: pd.DataFrame):
-    is_dark = st.session_state.theme == "dark"
-    colors = ["#3b82f6", "#f59e0b", "#10b981", "#8b5cf6"]
-    icons = ["🏠", "🍽️", "🚗", "🎓"]
-
-    st.markdown("<div style='margin-bottom: 12px; font-weight: 700; font-size: 1rem;'>📊 Ringkasan Skor Komposit</div>", unsafe_allow_html=True)
-    cols = st.columns(4)
-    for i, sf in enumerate(SCORE_FEATURES):
-        val = float(X[sf].iloc[0])
-        with cols[i]:
-            st.markdown(f"""
-            <div class="score-card" style="border-top-color: {colors[i]};">
-                <div style="font-size: 1.4rem; margin-bottom: 4px;">{icons[i]}</div>
-                <div class="value">{val:.2f}</div>
-                <div class="label">{SCORE_TITLES[sf]}</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-def score_drilldown(X: pd.DataFrame, detail: pd.DataFrame, shap):
-    shap_map, arah_map = {}, {}
-    if shap is not None and not shap.empty:
-        shap_map = shap.set_index("score_feature")["shap_value"].to_dict()
-        arah_map = shap.set_index("score_feature")["arah"].to_dict()
-
-    for sf in SCORE_FEATURES:
-        sv = shap_map.get(sf)
-        shap_txt = f" | SHAP: {sv:+.4f} ({arah_map.get(sf, '-')})" if sv is not None else ""
-        with st.expander(f"📋 {SCORE_TITLES[sf]} — Skor: {float(X[sf].iloc[0]):.2f} {shap_txt}"):
-            part = detail[detail["score_feature"] == sf]
-            for _, r in part.iterrows():
-                st.markdown(f"**{r['component']}** = `{r['input_value']}` → Nilai Komponen: **{r['component_score_0_1']:.2f}**")
-                st.caption(f"_{r['component_sentence']} (Bobot: {r['component_weight']:.2f})_")
-
-def shap_table(shap: pd.DataFrame):
-    if shap is None or shap.empty:
-        st.info("SHAP tidak tersedia.")
-        return
-    show = shap[["score_title", "score_value_0_100", "shap_value", "arah"]].copy()
-    show.columns = ["Skor", "Nilai Skor", "SHAP", "Arah"]
-    st.dataframe(show, use_container_width=True, hide_index=True)
-
-def pdf_button(inp, X, result, aid=None):
-    if result.get("prediction_label") != "Layak":
-        st.info("📄 PDF hanya dapat dicetak untuk hasil prediksi **Layak**.")
+def pdf_download(inp, X, result, aid=None, key_prefix="pdf", primary=True):
+    """PDF dibuat hanya saat tombol ini dirender (satu pengajuan), bukan untuk seluruh daftar."""
+    if str(result.get("prediction_label", "")).lower() != "layak":
+        st.caption("Draft PDF hanya tersedia untuk hasil Layak.")
         return
     if not REPORTLAB_AVAILABLE:
-        st.warning("Fitur PDF membutuhkan library reportlab. Jalankan: `pip install reportlab`")
+        st.warning("Fitur PDF membutuhkan library reportlab (`pip install reportlab`).")
         return
-
-    data = create_pdf(inp, X, result)
-    name = str(inp.get("nama", "pemohon")).strip().replace(" ", "_").lower() or "pemohon"
     st.download_button(
-        label="⬇ Download Draft PDF SKTM",
-        data=data,
-        file_name=f"draft_sktm_{name}_{aid or 'baru'}.pdf",
+        "Unduh draft PDF",
+        data=create_pdf(inp, X, result),
+        file_name=pdf_file_name(inp, aid),
         mime="application/pdf",
-        on_click=update_pdf_status if aid else None,
+        on_click=update_pdf_status if aid else "ignore",
         args=(aid,) if aid else None,
-        key=f"pdf_{aid or uuid.uuid4()}",
-        type="primary"
+        key=f"{key_prefix}_{aid or 'baru'}",
+        type="primary" if primary else "secondary",
+        icon=":material/download:",
+        use_container_width=True,
     )
 
-def full_detail(inp, X, detail, result, aid=None):
-    st.markdown("<br>", unsafe_allow_html=True)
-    result_card(result)
-    processing_time_summary(result)
-    score_cards_modern(X)
-    st.write("")
 
-    t1, t2, t3, t4 = st.tabs(["📊 Drill-down Skor", "🔍 SHAP Lokal", "📋 Data Input", "📄 PDF"])
-    with t1:
-        score_drilldown(X, detail, result.get("shap_df"))
-    with t2:
-        shap_table(result.get("shap_df", pd.DataFrame()))
-    with t3:
-        df_inp = pd.DataFrame([inp]).T.reset_index()
-        df_inp.columns = ["Field", "Nilai"]
-        st.dataframe(df_inp, use_container_width=True, hide_index=True)
-    with t4:
-        pdf_button(inp, X, result, aid)
+def confusion_load() -> Optional[Dict[str, int]]:
+    """Matriks kebingungan data uji (threshold tuned) dari output evaluasi, bila ada."""
+    p = first_existing(EVALUASI_CANDIDATES)
+    if not p:
+        return None
+    try:
+        df = pd.read_csv(p)
+        r = df[
+            (df["split"].astype(str).str.lower() == "test")
+            & (df["prediction_mode"].astype(str).str.contains("tuned", case=False, na=False))
+        ].iloc[0]
+        out = {
+            "tn": int(r["benar_tidak_layak"]),
+            "fp": int(r["tidak_layak_salah_jadi_layak"]),
+            "fn": int(r["layak_salah_jadi_tidak_layak"]),
+            "tp": int(r["benar_layak"]),
+        }
+        out["total"] = sum(out.values())
+        return out
+    except Exception:
+        return None
+
+
+def importance_rows() -> List[Tuple[str, float]]:
+    imp = importance_load().copy()
+    if "importance_pct" not in imp.columns:
+        nums = imp.select_dtypes(include=[np.number]).columns
+        if len(nums):
+            vals = pd.to_numeric(imp[nums[0]], errors="coerce").fillna(0)
+            imp["importance_pct"] = vals / vals.sum() * 100 if vals.sum() else 0
+        else:
+            imp["importance_pct"] = 0
+    rows = []
+    for sf in SCORE_FEATURES:
+        hit = imp[imp["fitur"].astype(str) == sf] if "fitur" in imp.columns else pd.DataFrame()
+        pct = safe_float(hit.iloc[0]["importance_pct"], 0) if not hit.empty else 0
+        rows.append((sf, max(0.0, min(100.0, pct))))
+    return sorted(rows, key=lambda x: -x[1])
+
 
 # ══════════════════════════════════════════════════════════════════════════════
-# STRUCTURE SKOR DISPLAY
+# HASIL ANALISIS (dipakai setelah submit dan saat membuka data tersimpan)
+# Tidak ada dialog bertingkat: rincian ditampilkan dalam tab.
 # ══════════════════════════════════════════════════════════════════════════════
 
-def render_struktur_skor():
-    st.markdown("""
-    <div class="section-header">
-        <span class="icon">📐</span>
-        <span>Struktur Skor Komposit</span>
-        <span class="line"></span>
+def result_banner(inp: Dict[str, Any], result: Dict[str, Any]):
+    ok = str(result["prediction_label"]).lower() == "layak"
+    prob = float(result["prob_layak"])
+    th = float(result["threshold"])
+    st.markdown(f"""
+    <div class="sk-banner {'ok' if ok else 'no'}">
+        <div class="who">Rekomendasi sistem untuk {esc(inp.get('nama', '-'))}</div>
+        <div class="verdict">{'Layak menerima SKTM' if ok else 'Tidak layak menerima SKTM'}</div>
+        <div style="display:flex;justify-content:space-between;font-size:.9rem;margin-bottom:8px;">
+            <span>Probabilitas Layak <b style="font-size:1.15rem">{prob:.1%}</b></span>
+            <span>batas {th:.0%}</span>
+        </div>
+        <div class="sk-track">
+            <div class="sk-fill" style="width:{prob*100:.1f}%"></div>
+            <div class="sk-mark" style="left:{th*100:.1f}%"></div>
+        </div>
+        <div class="sk-scale"><span>0% · Tidak Layak</span><span>Layak · 100%</span></div>
     </div>
     """, unsafe_allow_html=True)
-
-    struktur_data = {
-        "🏠 Kondisi Hunian": [
-            ("tempat tinggal", "milik sendiri=0, menyewa=0.5, menumpang=1"),
-            ("atap", "seng kualitas baik=0, seng kualitas rendah=1"),
-            ("dinding", "tembok baik=0, tembok rendah=0.5, kayu=1"),
-            ("dinding keseluruhan", "beton=0, plester=1"),
-            ("lantai", "keramik=0, semen=1"),
-            ("konsumsi listrik", "0-450=1, 451-900=0.5, >900=0"),
-        ],
-        "🍽️ Kemampuan Dasar": [
-            ("frekuensi makan per hari", "≤2 kali=1, 3 kali atau lebih=0"),
-            ("mampu beli makan yang bergizi", "iya=0, tidak=1"),
-            ("mampu berobat", "iya=0, tidak=1"),
-            ("bahan bakar memasak sehari hari", "gas 3 kg=0.5, kayu bakar=1"),
-            ("mampu beli baju 2x setahun", "iya=0, tidak=1"),
-        ],
-        "🚗 Aset Kendaraan": [
-            ("punya mobil", "iya=0, tidak=1"),
-            ("punya motor", "iya=0, tidak=1"),
-            ("jumlah kenderaan", "0=1, 1=0.5, ≥2=0"),
-            ("kegunaan kenderaan", "tidak punya=1, untuk bekerja=0.5, mobilitas=0"),
-        ],
-        "🎓 Pendidikan & Pekerjaan": [
-            ("pekerjaan", "rentan tinggi=1, sedang=0.667/0.333, stabil=0"),
-            ("pendidikan tertinggi", "sd=1, smp=0.667, sma/smk=0.333, d3/s1=0"),
-            ("mampu menyekolahkan anak", "iya=0, tidak=1"),
-        ],
-    }
-
-    for title, items in struktur_data.items():
-        with st.expander(title):
-            for var, rule in items:
-                st.markdown(f"""
-                <div class="component-line">
-                    <strong>{var}</strong>
-                    <div class="rule">{rule}</div>
-                </div>
-                """, unsafe_allow_html=True)
-
-# ══════════════════════════════════════════════════════════════════════════════
-# UNIFIED FORM — NOT CATEGORIZED BY SCORE (Single continuous form)
-# ══════════════════════════════════════════════════════════════════════════════
-
-def reset_form():
-    keys_to_clear = [k for k in st.session_state.keys() if k.startswith("form_")]
-    for k in keys_to_clear:
-        del st.session_state[k]
-
-def form_input():
-    st.markdown("""
-    <div class="section-header">
-        <span class="icon">📝</span>
-        <span>Formulir Data Pemohon</span>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.caption("Semua dropdown default kosong tanpa pilihan kosong di dalam daftar. Yang diketik manual hanya nama, NIK, dan alamat.")
-
-    def select_clean(container, label: str, field: str, key: str, options_override=None, forced_value=None, disabled=False):
-        options = options_override if options_override is not None else PILIHAN[field]
-        if forced_value is not None:
-            st.session_state[key] = forced_value
-            return container.selectbox(label, [forced_value], index=0, key=key, disabled=True)
-        return container.selectbox(
-            label,
-            options,
-            index=None,
-            placeholder=f"Pilih {label.lower()}",
-            key=key,
-            disabled=disabled,
+    if is_near_threshold(prob, th):
+        st.warning(
+            f"**Dekat batas keputusan** — selisih {abs(prob - th) * 100:.1f} poin dari batas {th:.0%}. "
+            "Disarankan verifikasi lapangan sebelum keputusan diambil.",
+            icon=":material/warning:",
         )
 
+
+def shap_explanation(shap: pd.DataFrame):
+    if shap is None or shap.empty:
+        st.info("Penjelasan SHAP tidak tersedia untuk pengajuan ini.")
+        return
+    s = shap.copy()
+    s["shap_value"] = pd.to_numeric(s["shap_value"], errors="coerce").fillna(0.0)
+    s = s.sort_values("shap_value", key=lambda v: v.abs(), ascending=False)
+    pos = s[s["shap_value"] > 0]
+    neg = s[s["shap_value"] < 0]
+    top = s.iloc[0]
+    top_dir = "Layak" if top["shap_value"] > 0 else "Tidak Layak"
+    if neg.empty:
+        lead = "Keempat skor **mendorong ke arah Layak**."
+    elif pos.empty:
+        lead = "Keempat skor **mendorong ke arah Tidak Layak**."
+    else:
+        lead = (f"**{len(pos)} skor** mendorong ke Layak dan **{len(neg)} skor** ke Tidak Layak.")
+    st.markdown(f"{lead} Pengaruh terbesar berasal dari **{top['score_title']}** (ke arah {top_dir}).")
+
+    max_abs = float(s["shap_value"].abs().max()) or 1.0
+    bars = []
+    for _, r in s.iterrows():
+        v = float(r["shap_value"])
+        bars.append(bar_html(
+            str(r["score_title"]),
+            f"{v:+.3f}".replace(".", ","),
+            abs(v) / max_abs * 100,
+            color="var(--sk-pos)" if v > 0 else "var(--sk-neg)",
+            note="mendorong Layak" if v > 0 else "mendorong Tidak Layak",
+        ))
+    st.markdown("".join(bars), unsafe_allow_html=True)
+    st.caption("Nilai SHAP: positif mendorong ke Layak, negatif ke Tidak Layak.")
+
+
+def score_breakdown(X: pd.DataFrame, detail: pd.DataFrame, shap: pd.DataFrame):
+    shap_map = {}
+    if shap is not None and not shap.empty:
+        shap_map = shap.set_index("score_feature")["shap_value"].to_dict()
+    order = sorted(SCORE_FEATURES, key=lambda sf: -abs(safe_float(shap_map.get(sf), 0)))
+    for i, sf in enumerate(order):
+        part = detail[detail["score_feature"] == sf] if not detail.empty else pd.DataFrame()
+        with st.expander(f"{SCORE_TITLES[sf]} · skor {float(X[sf].iloc[0]):.0f}", expanded=(i == 0)):
+            if part.empty:
+                st.caption("Rincian komponen tidak tersedia.")
+                continue
+            view = pd.DataFrame({
+                "Pertanyaan": part["component"].map(lambda c: FORM_DISPLAY_NAMES.get(c, c)),
+                "Jawaban": part["input_value"].astype(str),
+                "Nilai (0 = mampu, 1 = rentan)": pd.to_numeric(part["component_score_0_1"], errors="coerce"),
+            })
+            st.dataframe(
+                view, hide_index=True, use_container_width=True,
+                column_config={"Nilai (0 = mampu, 1 = rentan)": st.column_config.NumberColumn(format="%.2f")},
+            )
+
+
+def input_summary(inp: Dict[str, Any]):
+    items = [(FORM_DISPLAY_NAMES.get(k, k), v) for k, v in inp.items()]
+    cols = st.columns(3)
+    for i, (k, v) in enumerate(items):
+        cols[i % 3].markdown(
+            f"<dl class='sk-dl'><dt>{esc(k)}</dt><dd>{esc(v)}</dd></dl>", unsafe_allow_html=True
+        )
+
+
+def render_result(inp, X, detail, result, aid=None, key_prefix="res"):
+    """Tampilan hasil lengkap satu pengajuan."""
+    result_banner(inp, result)
+
+    shap = result.get("shap_df", pd.DataFrame())
+    shap_map = {}
+    if shap is not None and not shap.empty:
+        shap_map = shap.set_index("score_feature")["shap_value"].to_dict()
+
+    cols = st.columns(4)
+    for col, sf in zip(cols, SCORE_FEATURES):
+        sv = shap_map.get(sf)
+        with col.container(border=True):
+            st.markdown(f"<div class='sk-muted'>{SCORE_TITLES[sf]}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='font-size:1.7rem;font-weight:700'>{float(X[sf].iloc[0]):.0f}</div>", unsafe_allow_html=True)
+            if sv is not None:
+                up = safe_float(sv) > 0
+                st.markdown(
+                    f"<div class='{'sk-up' if up else 'sk-down'}' style='font-size:.85rem;font-weight:600'>"
+                    f"{'▲ mendorong Layak' if up else '▼ mendorong Tidak Layak'}</div>",
+                    unsafe_allow_html=True,
+                )
+    st.caption("Skor 0–100: makin tinggi makin rentan secara sosial-ekonomi.")
+
+    t1, t2, t3, t4 = st.tabs(["Mengapa hasilnya begini", "Rincian skor", "Data yang diinput", "Waktu proses"])
+    with t1:
+        shap_explanation(shap)
+    with t2:
+        score_breakdown(X, detail, shap)
+    with t3:
+        input_summary(inp)
+    with t4:
+        processing_time_summary(result)
+
+    st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+    c1, c2 = st.columns([1, 2])
+    with c1:
+        pdf_download(inp, X, result, aid, key_prefix=f"{key_prefix}_pdf")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FORM PENGAJUAN
+# Dikelompokkan sesuai empat skor model. Pilihan ≤3 opsi memakai tombol
+# pilihan (segmented control) agar cukup sekali klik.
+# ══════════════════════════════════════════════════════════════════════════════
+
+FORM_SECTIONS = [
+    ("identitas", "1. Identitas pemohon", "Tidak dinilai model", [
+        ("form_nama", "nama"), ("form_nik", "nik"), ("form_alamat", "alamat"),
+    ]),
+    ("dasar", "2. Kemampuan dasar", "Skor Kemampuan Dasar", [
+        ("form_makan", "frekuensi makan per hari"), ("form_gizi", "mampu beli makan yang bergizi"),
+        ("form_berobat", "mampu berobat"), ("form_bahan", "bahan bakar memasak sehari hari"),
+        ("form_baju", "mampu beli baju 2x setahun"),
+    ]),
+    ("pendidikan", "3. Pendidikan & pekerjaan", "Skor Pendidikan & Pekerjaan", [
+        ("form_pekerjaan", "pekerjaan"), ("form_pendidikan", "pendidikan tertinggi"),
+        ("form_mampu_sekolah", "mampu menyekolahkan anak"),
+    ]),
+    ("aset", "4. Aset kendaraan", "Skor Aset Kendaraan", [
+        ("form_mobil", "punya mobil"), ("form_motor", "punya motor"),
+        ("form_jumlah", "jumlah kenderaan"), ("form_kegunaan", "kegunaan kenderaan"),
+    ]),
+    ("hunian", "5. Kondisi hunian", "Skor Kondisi Hunian", [
+        ("form_tempat", "tempat tinggal"), ("form_atap", "atap"), ("form_dinding", "dinding"),
+        ("form_dinding_all", "dinding keseluruhan"), ("form_lantai", "lantai"),
+        ("form_listrik", "konsumsi listrik"),
+    ]),
+    ("tambahan", "6. Data tambahan", "Dicatat, tidak dinilai model", [
+        ("form_gaji", "gaji"), ("form_gaji_makan", "gaji untuk makan"),
+        ("form_beasiswa", "anggota keluarga penerima beasiswa"),
+    ]),
+]
+FORM_TOTAL_FIELDS = sum(len(f) for _, _, _, f in FORM_SECTIONS)
+
+
+def _filled(key: str) -> bool:
+    return not blank(st.session_state.get(key))
+
+
+def form_progress_sidebar():
+    filled = sum(_filled(k) for _, _, _, fields in FORM_SECTIONS for k, _ in fields)
+    st.markdown("**Kelengkapan form**")
+    st.progress(filled / FORM_TOTAL_FIELDS, text=f"{filled} dari {FORM_TOTAL_FIELDS} terisi")
+    lines = []
+    for _, title, _, fields in FORM_SECTIONS:
+        n_ok = sum(_filled(k) for k, _ in fields)
+        mark = "✓" if n_ok == len(fields) else f"{n_ok}/{len(fields)}"
+        lines.append(f"- {title} — {mark}")
+    st.markdown("\n".join(lines))
+
+
+def reset_form():
+    for k in [k for k in st.session_state.keys() if k.startswith("form_")]:
+        del st.session_state[k]
+
+
+def _choice(label: str, field: str, key: str, options=None, disabled=False):
+    opts = options if options is not None else PILIHAN[field]
+    if len(opts) <= 3:
+        return st.segmented_control(label, opts, key=key, disabled=disabled)
+    return st.selectbox(label, opts, index=None, placeholder=f"Pilih {label.lower()}",
+                        key=key, disabled=disabled)
+
+
+def _section_header(title: str, badge: str, fields) -> None:
+    n_ok = sum(_filled(k) for k, _ in fields)
+    done = n_ok == len(fields)
+    status = "Selesai" if done else f"{n_ok} dari {len(fields)}"
+    st.markdown(
+        f"<div class='sk-sec-head'><span class='sk-sec-title'>{esc(title)}</span>"
+        f"<span class='sk-badge {'done' if done else ''}'>{esc(status)} · {esc(badge)}</span></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def form_input():
+    """Form pengajuan. Nama field dan nilai yang dikirim ke scoring tetap sama."""
+    sec = {s[0]: s for s in FORM_SECTIONS}
+
+    # 1. Identitas
     with st.container(border=True):
-        c1, c2, c3 = st.columns([2, 2, 3])
-        nama = c1.text_input("Nama Lengkap Pemohon", key="form_nama", placeholder="Masukkan nama lengkap")
-        nik = c2.text_input("NIK", key="form_nik", max_chars=16, placeholder="16 digit NIK")
-        alamat = c3.text_input("Alamat Lengkap", key="form_alamat", placeholder="Alamat domisili lengkap")
+        _section_header(sec["identitas"][1], sec["identitas"][2], sec["identitas"][3])
+        c1, c2 = st.columns(2)
+        nama = c1.text_input("Nama lengkap pemohon", key="form_nama", placeholder="Sesuai KTP")
+        nik = c2.text_input("NIK", key="form_nik", max_chars=16, placeholder="16 digit angka")
+        if nik and not re.fullmatch(r"\d{16}", nik.strip()):
+            n_digit = len(re.sub(r"\D", "", nik))
+            c2.error(f"NIK harus 16 digit angka — saat ini {n_digit} digit angka.")
+        alamat = st.text_area("Alamat domisili", key="form_alamat", placeholder="Alamat lengkap", height=80)
 
-        st.markdown("<hr style='margin: 8px 0; border-color: var(--border);'>", unsafe_allow_html=True)
+    # 2. Kemampuan dasar
+    with st.container(border=True):
+        _section_header(sec["dasar"][1], sec["dasar"][2], sec["dasar"][3])
+        c1, c2 = st.columns(2)
+        with c1:
+            frekuensi_makan = _choice("Frekuensi makan per hari", "frekuensi makan per hari", "form_makan")
+            mampu_berobat = _choice("Mampu berobat?", "mampu berobat", "form_berobat")
+            baju = _choice("Mampu membeli baju 2× setahun?", "mampu beli baju 2x setahun", "form_baju")
+        with c2:
+            mampu_makan_gizi = _choice("Mampu membeli makanan bergizi?", "mampu beli makan yang bergizi", "form_gizi")
+            bahan_bakar = _choice("Bahan bakar memasak sehari-hari", "bahan bakar memasak sehari hari", "form_bahan")
 
-        c4, c5, c6 = st.columns(3)
-        pekerjaan = select_clean(c4, "Pekerjaan", "pekerjaan", "form_pekerjaan")
-        gaji = select_clean(c5, "Gaji", "gaji", "form_gaji")
-        gaji_makan = select_clean(c6, "Gaji untuk Makan", "gaji untuk makan", "form_gaji_makan")
+    # 3. Pendidikan & pekerjaan
+    with st.container(border=True):
+        _section_header(sec["pendidikan"][1], sec["pendidikan"][2], sec["pendidikan"][3])
+        c1, c2 = st.columns(2)
+        pekerjaan = c1.selectbox("Pekerjaan kepala keluarga", PILIHAN["pekerjaan"], index=None,
+                                 placeholder="Pilih pekerjaan", key="form_pekerjaan")
+        pendidikan = c2.selectbox("Pendidikan tertinggi", PILIHAN["pendidikan tertinggi"], index=None,
+                                  placeholder="Pilih pendidikan", key="form_pendidikan")
+        with c1:
+            mampu_sekolah = _choice("Mampu menyekolahkan anak?", "mampu menyekolahkan anak", "form_mampu_sekolah")
 
-        st.markdown("<hr style='margin: 8px 0; border-color: var(--border);'>", unsafe_allow_html=True)
+    # 4. Aset kendaraan
+    with st.container(border=True):
+        _section_header(sec["aset"][1], sec["aset"][2], sec["aset"][3])
+        c1, c2 = st.columns(2)
+        with c1:
+            punya_mobil = _choice("Memiliki mobil?", "punya mobil", "form_mobil")
+        with c2:
+            punya_motor = _choice("Memiliki motor?", "punya motor", "form_motor")
 
-        c7, c8, c9 = st.columns(3)
-        tempat_tinggal = select_clean(c7, "Tempat Tinggal", "tempat tinggal", "form_tempat")
-        atap = select_clean(c8, "Atap", "atap", "form_atap")
-        dinding = select_clean(c9, "Dinding", "dinding", "form_dinding")
+        punya_kendaraan = (str(punya_mobil).strip().lower() == "ya"
+                           or str(punya_motor).strip().lower() == "ya")
+        tidak_punya = (str(punya_mobil).strip().lower() == "tidak"
+                       and str(punya_motor).strip().lower() == "tidak")
 
-        c10, c11, c12 = st.columns(3)
-        dinding_keseluruhan = select_clean(c10, "Dinding Keseluruhan", "dinding keseluruhan", "form_dinding_all")
-        lantai = select_clean(c11, "Lantai", "lantai", "form_lantai")
-        konsumsi_listrik = select_clean(c12, "Konsumsi Listrik", "konsumsi listrik", "form_listrik")
-
-        st.markdown("<hr style='margin: 8px 0; border-color: var(--border);'>", unsafe_allow_html=True)
-
-        c13, c14, c15 = st.columns(3)
-        mampu_berobat = select_clean(c13, "Mampu Berobat", "mampu berobat", "form_berobat")
-        pendidikan = select_clean(c14, "Pendidikan Tertinggi", "pendidikan tertinggi", "form_pendidikan")
-        mampu_sekolah = select_clean(c15, "Mampu Menyekolahkan Anak", "mampu menyekolahkan anak", "form_mampu_sekolah")
-
-        c16, c17, c18 = st.columns(3)
-        beasiswa = select_clean(c16, "Anggota Keluarga Penerima Beasiswa", "anggota keluarga penerima beasiswa", "form_beasiswa")
-        frekuensi_makan = select_clean(c17, "Frekuensi Makan per Hari", "frekuensi makan per hari", "form_makan")
-        mampu_makan_gizi = select_clean(c18, "Mampu Beli Makan yang Bergizi", "mampu beli makan yang bergizi", "form_gizi")
-
-        st.markdown("<hr style='margin: 8px 0; border-color: var(--border);'>", unsafe_allow_html=True)
-
-        c19, c20 = st.columns(2)
-        punya_mobil = select_clean(c19, "Punya Mobil", "punya mobil", "form_mobil")
-        punya_motor = select_clean(c20, "Punya Motor", "punya motor", "form_motor")
-
-        punya_kendaraan = (punya_mobil == "iya") or (punya_motor == "iya")
-
-        c21, c22 = st.columns(2)
-        if punya_kendaraan:
-            if st.session_state.get("form_kegunaan") == "tidak punya kenderaan":
-                del st.session_state["form_kegunaan"]
-            if st.session_state.get("form_jumlah") == "0 kendaraan":
-                del st.session_state["form_jumlah"]
-
-            valid_kegunaan = [k for k in PILIHAN["kegunaan kenderaan"] if k != "tidak punya kenderaan"]
-            valid_jumlah = [j for j in PILIHAN["jumlah kenderaan"] if j != "0 kendaraan"]
-            kegunaan_kendaraan = select_clean(c21, "Kegunaan Kenderaan", "kegunaan kenderaan", "form_kegunaan", options_override=valid_kegunaan)
-            jumlah_kendaraan = select_clean(c22, "Jumlah Kenderaan", "jumlah kenderaan", "form_jumlah", options_override=valid_jumlah)
+        if tidak_punya:
+            # Tidak memiliki mobil maupun motor: kedua field diisi otomatis.
+            st.session_state["form_jumlah"] = "0 kendaraan"
+            st.session_state["form_kegunaan"] = "Tidak memiliki kendaraan"
+            with c1:
+                jumlah_kendaraan = _choice("Jumlah kendaraan", "jumlah kenderaan", "form_jumlah",
+                                           options=["0 kendaraan"], disabled=True)
+            with c2:
+                kegunaan_kendaraan = _choice("Kegunaan kendaraan", "kegunaan kenderaan", "form_kegunaan",
+                                             options=["Tidak memiliki kendaraan"], disabled=True)
+            st.caption("Terisi otomatis karena pemohon tidak memiliki mobil maupun motor.")
         else:
-            kegunaan_kendaraan = select_clean(c21, "Kegunaan Kenderaan", "kegunaan kenderaan", "form_kegunaan", forced_value="tidak punya kenderaan")
-            jumlah_kendaraan = select_clean(c22, "Jumlah Kenderaan", "jumlah kenderaan", "form_jumlah", forced_value="0 kendaraan")
-            st.caption("Jika mobil/motor belum dipilih atau keduanya tidak, kegunaan dan jumlah kendaraan otomatis dianggap tidak punya kenderaan.")
+            valid_jumlah = [j for j in PILIHAN["jumlah kenderaan"] if j != "0 kendaraan"]
+            valid_kegunaan = [k for k in PILIHAN["kegunaan kenderaan"] if k != "Tidak memiliki kendaraan"]
+            # Buang nilai otomatis sebelumnya agar field terbuka kembali.
+            if st.session_state.get("form_jumlah") not in [None] + valid_jumlah:
+                st.session_state.pop("form_jumlah", None)
+            if st.session_state.get("form_kegunaan") not in [None] + valid_kegunaan:
+                st.session_state.pop("form_kegunaan", None)
+            with c1:
+                jumlah_kendaraan = _choice("Jumlah kendaraan", "jumlah kenderaan", "form_jumlah",
+                                           options=valid_jumlah, disabled=not punya_kendaraan)
+            with c2:
+                kegunaan_kendaraan = _choice("Kegunaan kendaraan", "kegunaan kenderaan", "form_kegunaan",
+                                             options=valid_kegunaan, disabled=not punya_kendaraan)
+            if not punya_kendaraan:
+                st.caption("Jawab kepemilikan mobil dan motor terlebih dahulu.")
 
-        st.markdown("<hr style='margin: 8px 0; border-color: var(--border);'>", unsafe_allow_html=True)
+    # 5. Kondisi hunian
+    with st.container(border=True):
+        _section_header(sec["hunian"][1], sec["hunian"][2], sec["hunian"][3])
+        c1, c2 = st.columns(2)
+        with c1:
+            tempat_tinggal = _choice("Status tempat tinggal", "tempat tinggal", "form_tempat")
+            dinding = _choice("Dinding", "dinding", "form_dinding")
+            lantai = _choice("Lantai", "lantai", "form_lantai")
+        with c2:
+            atap = _choice("Atap", "atap", "form_atap")
+            dinding_keseluruhan = _choice("Dinding keseluruhan", "dinding keseluruhan", "form_dinding_all")
+            konsumsi_listrik = _choice("Daya listrik", "konsumsi listrik", "form_listrik")
 
-        c23, c24 = st.columns(2)
-        baju = select_clean(c23, "Mampu Beli Baju 2x Setahun", "mampu beli baju 2x setahun", "form_baju")
-        bahan_bakar = select_clean(c24, "Bahan Bakar Memasak Sehari Hari", "bahan bakar memasak sehari hari", "form_bahan")
+    # 6. Data tambahan (tidak masuk ke empat skor)
+    with st.container(border=True):
+        _section_header(sec["tambahan"][1], sec["tambahan"][2], sec["tambahan"][3])
+        st.caption("Tetap wajib diisi untuk arsip, tetapi tidak memengaruhi hasil model.")
+        c1, c2 = st.columns(2)
+        gaji = c1.selectbox("Penghasilan per bulan", PILIHAN["gaji"], index=None,
+                            placeholder="Pilih rentang penghasilan", key="form_gaji")
+        with c2:
+            gaji_makan = _choice("Penghasilan habis untuk makan?", "gaji untuk makan", "form_gaji_makan")
+        with c1:
+            beasiswa = _choice("Ada anggota keluarga penerima beasiswa?", "anggota keluarga penerima beasiswa", "form_beasiswa")
 
-    st.write("")
-
-    btn_col1, btn_col2, btn_col3 = st.columns([1, 1.2, 3])
-    with btn_col1:
-        if st.button("🗑️ Kosongkan", use_container_width=True, help="Reset semua field form"):
-            reset_form()
-            st.rerun()
-    with btn_col2:
-        submit = st.button("🔍 Analisis Kelayakan", type="primary", use_container_width=True)
+    # Aksi
+    filled = sum(_filled(k) for _, _, _, fields in FORM_SECTIONS for k, _ in fields)
+    sisa = FORM_TOTAL_FIELDS - filled
+    st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
+    c_info, c_reset, c_submit = st.columns([2.2, 1, 1.4], vertical_alignment="center")
+    c_info.markdown(
+        "Semua isian sudah lengkap." if sisa == 0 else f"Masih **{sisa} pertanyaan** belum diisi."
+    )
+    c_reset.button("Kosongkan form", use_container_width=True, on_click=reset_form,
+                   help="Menghapus seluruh isian formulir.")
+    submit = c_submit.button("Analisis kelayakan", type="primary", use_container_width=True,
+                             icon=":material/analytics:", on_click=_submit_analysis)
 
     inp = {
-        "nama": nama, "nik": nik, "alamat": alamat,
+        "nama": nama,
+        "nik": nik,
+        "alamat": alamat,
         "pekerjaan": pekerjaan,
         "gaji": gaji,
         "gaji untuk makan": gaji_makan,
@@ -1979,8 +2027,43 @@ def form_input():
         "mampu beli baju 2x setahun": baju,
         "bahan bakar memasak sehari hari": bahan_bakar,
     }
-
     return submit, inp
+
+def normalize_form_input(inp: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Mengubah hanya nilai dropdown menjadi nilai internal yang kompatibel dengan
+    mapping model lama. Data identitas seperti nama dan alamat tidak diubah
+    menjadi huruf kecil agar tetap sesuai dengan input pemohon.
+    """
+    out = dict(inp)
+
+    dropdown_fields = {
+        "pekerjaan", "gaji", "gaji untuk makan",
+        "tempat tinggal", "atap", "dinding", "dinding keseluruhan", "lantai",
+        "konsumsi listrik", "mampu berobat", "pendidikan tertinggi",
+        "mampu menyekolahkan anak", "anggota keluarga penerima beasiswa",
+        "frekuensi makan per hari", "mampu beli makan yang bergizi",
+        "punya mobil", "punya motor", "kegunaan kenderaan",
+        "jumlah kenderaan", "mampu beli baju 2x setahun",
+        "bahan bakar memasak sehari hari",
+    }
+
+    for key in dropdown_fields:
+        value = out.get(key)
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            out[key] = FORM_VALUE_NORMALIZATION.get(cleaned, cleaned)
+
+    # Identitas hanya dirapikan tanpa mengubah kapitalisasi nama/alamat.
+    if isinstance(out.get("nama"), str):
+        out["nama"] = out["nama"].strip()
+    if isinstance(out.get("nik"), str):
+        out["nik"] = out["nik"].strip()
+    if isinstance(out.get("alamat"), str):
+        out["alamat"] = out["alamat"].strip()
+
+    return out
+
 
 def validate(inp):
     required_fields = [
@@ -1991,425 +2074,459 @@ def validate(inp):
         "punya mobil", "punya motor", "kegunaan kenderaan", "jumlah kenderaan",
         "mampu beli baju 2x setahun", "bahan bakar memasak sehari hari"
     ]
+
     missing = []
     for x in required_fields:
         if blank(inp.get(x)):
             missing.append(x)
-    return missing
+
+    errors = []
+
+    # NIK harus tepat 16 digit angka.
+    nik = str(inp.get("nik", "")).strip()
+    if nik and not re.fullmatch(r"\d{16}", nik):
+        errors.append("NIK harus terdiri atas tepat 16 digit angka.")
+
+    # Nama harus berisi huruf dan spasi; angka tidak diperbolehkan.
+    nama = str(inp.get("nama", "")).strip()
+    if nama and (len(nama) < 2 or not re.fullmatch(r"[A-Za-zÀ-ÿ .,'-]+", nama)):
+        errors.append("Nama lengkap hanya boleh memuat huruf, spasi, tanda titik, koma, apostrof, atau tanda hubung.")
+
+    # Alamat minimal agar tidak berupa input yang terlalu singkat.
+    alamat = str(inp.get("alamat", "")).strip()
+    if alamat and len(alamat) < 5:
+        errors.append("Alamat harus diisi secara lengkap.")
+
+    # Validasi kondisi kendaraan.
+    mobil = str(inp.get("punya mobil", "")).strip().lower()
+    motor = str(inp.get("punya motor", "")).strip().lower()
+    if mobil == "tidak" and motor == "tidak":
+        if inp.get("jumlah kenderaan") != "0 kendaraan":
+            errors.append("Jika tidak memiliki mobil maupun motor, jumlah kendaraan harus 0 kendaraan.")
+        if inp.get("kegunaan kenderaan") != "tidak punya kenderaan":
+            errors.append("Jika tidak memiliki mobil maupun motor, kegunaan kendaraan harus Tidak memiliki kendaraan.")
+    elif mobil == "iya" or motor == "iya":
+        if inp.get("jumlah kenderaan") in ("", None, "0 kendaraan"):
+            errors.append("Jika memiliki mobil atau motor, jumlah kendaraan harus diisi.")
+        if inp.get("kegunaan kenderaan") in ("", None, "tidak punya kenderaan"):
+            errors.append("Jika memiliki mobil atau motor, kegunaan kendaraan harus diisi.")
+
+    return missing, errors
+
 
 # ══════════════════════════════════════════════════════════════════════════════
-# POPUP DETAIL (Modal-like expander)
+# HALAMAN
 # ══════════════════════════════════════════════════════════════════════════════
 
-def render_detail_content(aid: str, prefix: str):
-    row = row_by_id(aid)
-    if row is None:
-        st.error("Data tidak ditemukan.")
-        return
+def page_dashboard():
+    head, act = st.columns([3, 1], vertical_alignment="bottom")
+    with head:
+        modern_header("Dashboard", "Ringkasan pengajuan SKTM dan kinerja model rekomendasi.")
+    act.button("Mulai pengajuan baru", type="primary", use_container_width=True,
+               on_click=go, args=("Pengajuan Baru",), icon=":material/add:")
 
-    st.markdown(f"### 📋 Detail Analisis — {row.get('nama', '-')}")
-    st.caption(f"ID: `{aid}` • Dibuat: {row.get('created_at', '-')}")
-    st.markdown("---")
-    inp, X, detail, res = row_to_objects(row)
-    full_detail(inp, X, detail, res, aid)
+    df = read_db()
+    total = len(df)
+    hasil = df["hasil_prediksi"].astype(str).str.lower() if not df.empty else pd.Series(dtype=str)
+    layak = int((hasil == "layak").sum())
+    tidak = int((hasil == "tidak layak").sum())
 
-if hasattr(st, "dialog"):
-    @st.dialog("Detail Analisis", width="large")
-    def detail_dialog(aid: str, prefix: str):
-        render_detail_content(aid, prefix)
-        if st.button("Tutup", key=f"{prefix}_dialog_close_{aid}", use_container_width=True):
-            st.session_state[f"{prefix}_selected"] = None
-            st.rerun()
+    c = st.columns(4)
+    with c[0].container(border=True):
+        st.metric("Total pengajuan", f"{total:,}")
+    with c[1].container(border=True):
+        st.metric("Direkomendasikan Layak", f"{layak:,}", f"{layak / total:.0%} dari total" if total else None, delta_color="off")
+    with c[2].container(border=True):
+        st.metric("Tidak Layak", f"{tidak:,}", f"{tidak / total:.0%} dari total" if total else None, delta_color="off")
+    with c[3].container(border=True):
+        st.metric("Batas keputusan", f"{threshold():.2f}", "probabilitas Layak minimum", delta_color="off")
 
-def show_detail_popup(aid: str, prefix: str):
-    """Menampilkan detail sebagai popup/dialog. Fallback inline jika Streamlit lama."""
-    if hasattr(st, "dialog"):
-        detail_dialog(aid, prefix)
-        return
+    left, right = st.columns([3, 2], gap="medium")
+    with left.container(border=True):
+        h1, h2 = st.columns([3, 1], vertical_alignment="center")
+        h1.markdown("#### Pengajuan terbaru")
+        h2.button("Lihat semua", on_click=go, args=("Data Pengajuan",), use_container_width=True)
+        if df.empty:
+            st.info("Belum ada pengajuan. Mulai dari menu Pengajuan Baru.")
+        else:
+            w = df.copy()
+            w["dt"] = pd.to_datetime(w["created_at"], errors="coerce")
+            w = w.sort_values("dt", ascending=False).head(5)
+            st.dataframe(
+                pd.DataFrame({
+                    "Pemohon": w["nama"].astype(str),
+                    "Tanggal": w["dt"].dt.strftime("%d %b %Y"),
+                    "Hasil": w["hasil_prediksi"].astype(str),
+                    "Prob. Layak": pd.to_numeric(w["prob_layak"], errors="coerce") * 100,
+                }),
+                hide_index=True, use_container_width=True,
+                column_config={"Prob. Layak": st.column_config.NumberColumn(format="%.1f%%")},
+            )
 
-    # Fallback untuk Streamlit lama.
+    with right.container(border=True):
+        st.markdown("#### Faktor paling berpengaruh")
+        st.caption("Kontribusi tiap skor terhadap keputusan model.")
+        st.markdown("".join(
+            bar_html(SCORE_TITLES[sf], f"{pct:.1f}%".replace(".", ","), pct, note=SCORE_SHORT_NOTES[sf])
+            for sf, pct in importance_rows()
+        ), unsafe_allow_html=True)
+
+    mm = metrics_load()
+    cm = confusion_load()
     with st.container(border=True):
-        col1, col2 = st.columns([6, 1])
-        with col1:
-            row = row_by_id(aid)
-            st.markdown(f"### 📋 Detail Analisis — {row.get('nama', '-') if row is not None else aid}")
-        with col2:
-            if st.button("✕ Tutup", key=f"{prefix}_close_{aid}", use_container_width=True):
-                st.session_state[f"{prefix}_selected"] = None
-                st.rerun()
-        render_detail_content(aid, prefix)
+        st.markdown("#### Kinerja model pada data uji")
+        if cm:
+            st.caption(f"{cm['total']} data uji · threshold {threshold():.2f}")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Akurasi", f"{mm['accuracy'] * 100:.1f}%")
+        m2.metric("F1 kelas Tidak Layak", f"{mm['f1_tidak']:.2f}")
+        m3.metric("ROC-AUC", f"{mm['roc_auc']:.2f}")
+        if cm:
+            m1.caption(f"{cm['tn'] + cm['tp']} dari {cm['total']} pemohon diprediksi dengan benar.")
+            m2.caption(f"{cm['tn']} dari {cm['tn'] + cm['fp']} pemohon Tidak Layak berhasil dikenali.")
+        m3.caption(metric_explanation("ROC-AUC", mm["roc_auc"]))
+        if cm:
+            st.warning(
+                f"Hasil adalah rekomendasi. Di data uji, {cm['fn']} pemohon Layak ditandai Tidak Layak "
+                f"dan {cm['fp']} sebaliknya, jadi keputusan akhir tetap melalui verifikasi petugas.",
+                icon=":material/info:",
+            )
 
-# ══════════════════════════════════════════════════════════════════════════════
-# ANALYSIS LIST WITH POPUP
-# ══════════════════════════════════════════════════════════════════════════════
 
-def analysis_list(df: pd.DataFrame, prefix: str, filters: bool = True):
+def metric_explanation(metric: str, value: float) -> str:
+    if metric == "ROC-AUC":
+        if value >= 0.95:
+            return "Model sangat baik membedakan Layak dan Tidak Layak."
+        if value >= 0.85:
+            return "Model baik membedakan Layak dan Tidak Layak."
+        return "Pemisahan antar kelas masih perlu ditingkatkan."
+    return "-"
+
+
+def _back_to_form():
+    """Kembali ke form dengan isian terakhir (state widget dibuang Streamlit saat form disembunyikan)."""
+    for k, v in st.session_state.get("form_backup", {}).items():
+        st.session_state[k] = v
+    st.session_state["show_result"] = False
+
+
+def _next_submission():
+    reset_form()
+    st.session_state.pop("form_backup", None)
+    st.session_state.pop("last", None)
+    st.session_state["show_result"] = False
+
+
+def page_pengajuan():
+    last = st.session_state.get("last")
+    if last and st.session_state.get("show_result"):
+        b1, b2, _ = st.columns([1, 1.3, 3])
+        b1.button("← Kembali ke form", use_container_width=True, on_click=_back_to_form)
+        b2.button("Pengajuan berikutnya", type="primary", use_container_width=True, on_click=_next_submission)
+        modern_header("Hasil analisis", f"Tersimpan dengan ID {last['aid']} · total proses "
+                      f"{format_processing_duration(last['res'].get('total_processing_seconds', 0))}.")
+        render_result(last["inp"], last["X"], last["detail"], last["res"], last["aid"], key_prefix="last")
+        return
+
+    modern_header(
+        "Pengajuan baru",
+        "Semua pertanyaan wajib diisi. Pertanyaan dikelompokkan sesuai empat skor yang dinilai model.",
+    )
+    form_input()
+    for message in st.session_state.pop("form_errors", []):
+        st.error(message, icon=":material/error:")
+
+
+# Pemetaan key widget → nama field input yang dipakai scoring/model.
+FORM_KEY_TO_FIELD = {k: f for _, _, _, fields in FORM_SECTIONS for k, f in fields}
+
+
+def _submit_analysis():
+    """Callback tombol "Analisis kelayakan": validasi, skoring, prediksi, simpan.
+
+    Dijalankan sebelum halaman digambar ulang, sehingga hasil langsung tampil
+    tanpa st.rerun() dan isian form bisa dipulihkan dari form_backup.
+    """
+    raw = {field: st.session_state.get(key) for key, field in FORM_KEY_TO_FIELD.items()}
+    inp = normalize_form_input(raw)
+    missing, validation_errors = validate(inp)
+    if missing:
+        names = ", ".join(FORM_DISPLAY_NAMES.get(m, m) for m in missing)
+        st.session_state["form_errors"] = [f"Masih ada {len(missing)} isian kosong: **{names}**."]
+        return
+    if validation_errors:
+        st.session_state["form_errors"] = validation_errors
+        return
+
+    # REVISI DOSEN: pengukuran waktu komputasi ketika tombol analisis ditekan.
+    total_start_counter = time.perf_counter()
+    analysis_started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+    score_start = time.perf_counter()
+    X, detail = build_scores(inp)
+    score_processing_seconds = time.perf_counter() - score_start
+
+    model_start = time.perf_counter()
+    res = predict(X)
+    model_processing_seconds = time.perf_counter() - model_start
+
+    aid, timing_result = save_analysis(
+        inp, X, detail, res,
+        timing={
+            "analysis_started_at": analysis_started_at,
+            "score_processing_seconds": score_processing_seconds,
+            "model_processing_seconds": model_processing_seconds,
+            "_total_start_counter": total_start_counter,
+        },
+    )
+    res.update(timing_result)
+    st.session_state["last"] = {"aid": aid, "inp": inp, "X": X, "detail": detail, "res": res}
+    st.session_state["form_backup"] = {k: st.session_state.get(k) for k in FORM_KEY_TO_FIELD}
+    st.session_state["show_result"] = True
+    st.toast("Analisis berhasil disimpan.", icon=":material/check_circle:")
+
+
+def _delete_submission(aid: str):
+    delete_analysis(aid)
+    st.toast("Pengajuan dihapus.", icon=":material/delete:")
+
+
+def page_data_pengajuan():
+    opened = st.session_state.get("dp_open")
+    if opened:
+        row = row_by_id(opened)
+        st.button("← Kembali ke daftar", on_click=lambda: st.session_state.update(dp_open=None))
+        if row is None:
+            st.error("Data tidak ditemukan.")
+            return
+        inp, X, detail, res = row_to_objects(row)
+        modern_header(f"Hasil analisis — {row.get('nama', '-')}", f"ID {opened} · {row.get('created_at', '-')}")
+        render_result(inp, X, detail, res, opened, key_prefix="dp")
+        return
+
+    head, act = st.columns([3, 1], vertical_alignment="bottom")
+    with head:
+        modern_header("Data pengajuan", "Semua hasil analisis yang tersimpan. Pilih baris untuk melihat ringkasan dan tindakannya.")
+    if DATABASE_XLSX.exists():
+        act.download_button(
+            "Ekspor Excel", data=DATABASE_XLSX.read_bytes(), file_name=DATABASE_XLSX.name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True, icon=":material/download:",
+        )
+
+    df = read_db()
     if df.empty:
-        st.info("📭 Belum ada data riwayat analisis.")
+        st.info("Belum ada data pengajuan yang tersimpan.")
         return
 
     w = df.copy()
     w["dt"] = pd.to_datetime(w["created_at"], errors="coerce")
-    w = w.sort_values("dt", ascending=False)
+    w["prob"] = pd.to_numeric(w["prob_layak"], errors="coerce").fillna(0.0)
+    w["th"] = pd.to_numeric(w["threshold"], errors="coerce").fillna(threshold())
+    w["hasil_l"] = w["hasil_prediksi"].astype(str).str.lower()
+    w["dekat"] = (w["prob"] - w["th"]).abs() < NEAR_THRESHOLD_MARGIN
+    w = w.sort_values("dt", ascending=False).reset_index(drop=True)
 
-    if filters:
-        c1, c2 = st.columns([3, 1])
-        q = c1.text_input("🔎 Cari nama atau NIK pemohon", key=f"{prefix}_q", placeholder="Ketik nama atau NIK...")
-        status = c2.selectbox("Filter Hasil", ["Semua", "Layak", "Tidak Layak"], key=f"{prefix}_status")
+    counts = {
+        "Semua": len(w),
+        "Layak": int((w["hasil_l"] == "layak").sum()),
+        "Tidak Layak": int((w["hasil_l"] == "tidak layak").sum()),
+        "Dekat batas": int(w["dekat"].sum()),
+    }
+    c1, c2 = st.columns([1.3, 2], vertical_alignment="bottom")
+    q = c1.text_input("Cari nama atau NIK", key="dp_q", placeholder="Ketik nama atau NIK…",
+                      label_visibility="collapsed")
+    filt = c2.segmented_control(
+        "Filter", list(counts.keys()), key="dp_filter", default="Semua",
+        format_func=lambda k: f"{k} · {counts[k]}", label_visibility="collapsed",
+    ) or "Semua"
 
-        if q:
-            w = w[
-                w["nama"].astype(str).str.contains(q, case=False, na=False)
-                | w["nik"].astype(str).str.contains(q, case=False, na=False)
-            ]
-        if status != "Semua":
-            w = w[w["hasil_prediksi"].astype(str).str.lower() == status.lower()]
+    if q:
+        w = w[w["nama"].astype(str).str.contains(q, case=False, na=False, regex=False)
+              | w["nik"].astype(str).str.contains(q, case=False, na=False, regex=False)]
+    if filt == "Layak":
+        w = w[w["hasil_l"] == "layak"]
+    elif filt == "Tidak Layak":
+        w = w[w["hasil_l"] == "tidak layak"]
+    elif filt == "Dekat batas":
+        w = w[w["dekat"]]
+    w = w.reset_index(drop=True)
 
     if w.empty:
-        st.warning("🔍 Data pemohon tidak ditemukan.")
+        st.warning("Tidak ada pengajuan yang cocok dengan pencarian atau filter.")
         return
 
-    st.markdown(f"<div style='margin-bottom: 12px; color: var(--muted); font-size: 0.9rem;'>Menampilkan {len(w)} hasil</div>", unsafe_allow_html=True)
+    table_col, panel_col = st.columns([2.3, 1], gap="medium")
+    with table_col:
+        view = pd.DataFrame({
+            "Pemohon": w["nama"].astype(str),
+            "NIK": w["nik"].astype(str),
+            "Tanggal": w["dt"].dt.strftime("%d %b %Y %H:%M"),
+            "Hasil": w["hasil_prediksi"].astype(str),
+            "Prob. Layak": w["prob"] * 100,
+            "PDF": w["status_pdf"].replace("", "—").fillna("—").astype(str) if "status_pdf" in w.columns else "—",
+        })
+        event = st.dataframe(
+            view, hide_index=True, use_container_width=True,
+            on_select="rerun", selection_mode="single-row", key=f"dp_table_{filt}_{q}",
+            column_config={"Prob. Layak": st.column_config.ProgressColumn(format="%.1f%%", min_value=0, max_value=100)},
+        )
+        st.caption(f"Menampilkan {len(w)} dari {len(df)} pengajuan.")
 
-    for _, row in w.iterrows():
-        aid = str(row["analysis_id"])
-        label = str(row["hasil_prediksi"])
-        prob = float(row["prob_layak"]) if not pd.isna(row["prob_layak"]) else 0
-
-        with st.container(border=True):
-            col_info, col_status, col_action = st.columns([4, 2, 3])
-            with col_info:
-                st.markdown(f"**{row.get('nama', '-')}**")
-                st.caption(f"NIK: {row.get('nik', '-')}  •  {row.get('created_at', '-')}  •  ID: `{aid}`")
-            with col_status:
-                if label == "Layak":
-                    st.markdown("<span class='badge-layak'>✅ LAYAK</span>", unsafe_allow_html=True)
-                else:
-                    st.markdown("<span class='badge-tidak'>❌ TIDAK LAYAK</span>", unsafe_allow_html=True)
-                st.caption(f"Prob. Layak: {prob:.2%}")
-            with col_action:
-                a, b, c = st.columns(3)
-                with a:
-                    if st.button("Detail", key=f"{prefix}_detail_{aid}", use_container_width=True):
-                        st.session_state[f"{prefix}_selected"] = aid
-                with b:
-                    if label == "Layak":
-                        inp, X, _, result = row_to_objects(row)
-                        if REPORTLAB_AVAILABLE:
-                            data = create_pdf(inp, X, result)
-                            name = str(inp.get("nama", "pemohon")).strip().replace(" ", "_").lower() or "pemohon"
-                            st.download_button(
-                                "PDF",
-                                data=data,
-                                file_name=f"draft_sktm_{name}_{aid}.pdf",
-                                mime="application/pdf",
-                                key=f"{prefix}_pdf_{aid}",
-                                on_click=update_pdf_status,
-                                args=(aid,),
-                                use_container_width=True,
-                            )
-                        else:
-                            st.caption("Install reportlab")
-                    else:
-                        st.caption("PDF -")
-                with c:
-                    if st.button("Hapus", key=f"{prefix}_delete_{aid}", use_container_width=True):
-                        delete_analysis(aid)
-                        st.success("Data berhasil dihapus.")
-                        st.rerun()
-
-    selected = st.session_state.get(f"{prefix}_selected")
-    if selected:
-        show_detail_popup(selected, prefix)
-
-def dashboard_importance_cards():
-    """Dashboard visual: 4 skor ditampilkan sebagai kartu/gambar lingkaran persentase, bukan bar chart."""
-    imp = importance_load().copy()
-    if "importance_pct" not in imp.columns:
-        nums = imp.select_dtypes(include=[np.number]).columns
-        if len(nums):
-            vals = pd.to_numeric(imp[nums[0]], errors="coerce").fillna(0)
-            imp["importance_pct"] = vals / vals.sum() * 100 if vals.sum() else 0
-        else:
-            imp["importance_pct"] = 0
-
-    # Pastikan semua skor muncul walaupun file SHAP belum ada.
-    rows = []
-    for sf in SCORE_FEATURES:
-        hit = imp[imp["fitur"].astype(str) == sf] if "fitur" in imp.columns else pd.DataFrame()
-        pct = safe_float(hit.iloc[0]["importance_pct"], 0) if not hit.empty else 0
-        rows.append((sf, max(0, min(100, pct))))
-
-    st.markdown("""
-    <div class="section-header">
-        <span class="icon">🎯</span>
-        <span>Kontribusi 4 Skor terhadap Prediksi</span>
-        <span class="line"></span>
-    </div>
-    """, unsafe_allow_html=True)
-
-    cols = st.columns(4)
-    colors = {
-        "skor_kondisi_hunian": "#3b82f6",
-        "skor_kemampuan_dasar": "#f59e0b",
-        "skor_aset_kendaraan": "#10b981",
-        "skor_pendidikan_pekerjaan": "#8b5cf6",
-    }
-    icons = {
-        "skor_kondisi_hunian": "🏠",
-        "skor_kemampuan_dasar": "🍽️",
-        "skor_aset_kendaraan": "🚗",
-        "skor_pendidikan_pekerjaan": "🎓",
-    }
-    for col, (sf, pct) in zip(cols, rows):
-        deg = pct * 3.6
-        with col:
-            st.markdown(f"""
-            <div class="modern-card" style="text-align:center; min-height:260px;">
-                <div style="width:132px;height:132px;border-radius:50%;margin:0 auto 12px auto;display:grid;place-items:center;
-                    background:conic-gradient({colors[sf]} {deg:.1f}deg, rgba(148,163,184,.22) {deg:.1f}deg);">
-                    <div style="width:94px;height:94px;border-radius:50%;display:grid;place-items:center;background:var(--card);border:1px solid var(--border);">
-                        <div>
-                            <div style="font-size:1.35rem;">{icons[sf]}</div>
-                            <div style="font-size:1.25rem;font-weight:900;color:var(--text);">{pct:.1f}%</div>
-                            <div style="font-size:.70rem;color:var(--muted);">kontribusi</div>
-                        </div>
-                    </div>
-                </div>
-                <div style="font-weight:900;font-size:.95rem;">{SCORE_TITLES[sf]}</div>
-                <div style="color:var(--muted);font-size:.78rem;margin-top:6px;">{SCORE_DESCRIPTIONS[sf]}</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-
-def metric_explanation(metric: str, value: float) -> str:
-    if metric == "Accuracy":
-        if value >= 0.90:
-            return "Sangat baik, karena lebih dari 90% prediksi benar secara keseluruhan."
-        if value >= 0.85:
-            return "Baik, karena melewati batas umum 85% untuk model klasifikasi penelitian."
-        return "Cukup, tetapi masih perlu peningkatan."
-    if metric == "F1 Tidak Layak":
-        if value >= 0.85:
-            return "Baik untuk kelas Tidak Layak karena keseimbangan precision dan recall sudah kuat."
-        if value >= 0.80:
-            return "Cukup baik, tetapi masih perlu catatan karena kelas Tidak Layak biasanya lebih sulit dikenali."
-        return "Perlu ditingkatkan, terutama untuk menjaga deteksi kelas Tidak Layak."
-    if metric == "ROC-AUC":
-        if value >= 0.85:
-            return "Baik, karena model mampu membedakan kelas Layak dan Tidak Layak dengan kuat."
-        if value >= 0.80:
-            return "Cukup baik, tetapi kemampuan pemisahan kelas masih bisa ditingkatkan."
-        return "Perlu ditingkatkan karena pemisahan antar kelas belum kuat."
-    return "-"
-
-def page_dashboard():
-    modern_header("Dashboard", "Ringkasan sistem rekomendasi kelayakan SKTM berbasis 4 skor komposit.")
-    df = read_db()
-    total = len(df)
-    layak = int((df["hasil_prediksi"].astype(str).str.lower() == "layak").sum()) if not df.empty else 0
-    tidak = int((df["hasil_prediksi"].astype(str).str.lower() == "tidak layak").sum()) if not df.empty else 0
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("📊 Total Analisis", f"{total:,}")
-    c2.metric("✅ Layak", f"{layak:,}")
-    c3.metric("❌ Tidak Layak", f"{tidak:,}")
-    c4.metric("⚖️ Threshold", f"{threshold():.2f}")
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    dashboard_importance_cards()
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown("<div style='font-weight: 700; font-size: 1rem; margin-bottom: 12px;'>📈 Hasil Utama Model</div>", unsafe_allow_html=True)
-    mm = metrics_load()
-    c1, c2, c3 = st.columns(3)
-    c1.metric("🎯 Accuracy", f"{mm['accuracy'] * 100:.1f}%")
-    c2.metric("📈 F1 Tidak Layak", f"{mm['f1_tidak']:.2f}")
-    c3.metric("📉 ROC-AUC", f"{mm['roc_auc']:.2f}")
-
-def page_analisis():
-    modern_header("Analisis Pemohon", "Input data pemohon untuk mendapatkan rekomendasi kelayakan SKTM.")
-
-    # Struktur Skor
-    render_struktur_skor()
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    submit, inp = form_input()
-
-    if submit:
-        missing = validate(inp)
-        if missing:
-            st.warning(f"⚠️ Harap lengkapi field berikut: **{', '.join(missing)}**")
+    rows = event.selection.rows if event is not None else []
+    with panel_col.container(border=True):
+        if not rows:
+            st.markdown("**Belum ada yang dipilih**")
+            st.caption("Klik kotak di kiri baris tabel untuk melihat ringkasan, mengunduh PDF, atau menghapus.")
             return
+        r = w.iloc[rows[0]]
+        aid = str(r["analysis_id"])
+        st.caption("Terpilih")
+        st.markdown(f"<div style='font-size:1.15rem;font-weight:700'>{esc(r['nama'])}</div>"
+                    f"<div class='sk-muted'>{esc(r['created_at'])}</div>", unsafe_allow_html=True)
+        st.markdown(
+            f"<div style='display:flex;justify-content:space-between;align-items:center;margin:10px 0'>"
+            f"{status_pill(r['hasil_prediksi'])}<span>{r['prob']:.1%} "
+            f"<span class='sk-muted'>/ batas {r['th']:.0%}</span></span></div>",
+            unsafe_allow_html=True,
+        )
+        if r["dekat"]:
+            st.caption("⚠ Dekat batas keputusan — sebaiknya diverifikasi.")
+        s1, s2 = st.columns(2)
+        for i, sf in enumerate(SCORE_FEATURES):
+            (s1 if i % 2 == 0 else s2).metric(SCORE_TITLES[sf], f"{safe_float(r[sf]):.0f}")
 
-        # ══════════════════════════════════════════════════════════════════════
-        # REVISI DOSEN: PENGUKURAN WAKTU KOMPUTASI KETIKA TOMBOL ANALISIS DITEKAN
-        # 1. Waktu mulai dicatat setelah seluruh input dinyatakan lengkap.
-        # 2. Pembentukan empat skor diukur secara terpisah.
-        # 3. Prediksi CatBoost + perhitungan SHAP diukur secara terpisah.
-        # 4. Penyimpanan Excel dan total proses dihitung di save_analysis().
-        # ══════════════════════════════════════════════════════════════════════
-        total_start_counter = time.perf_counter()
-        analysis_started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        st.button("Buka hasil lengkap", type="primary", use_container_width=True, key=f"dp_open_{aid}",
+                  on_click=lambda a=aid: st.session_state.update(dp_open=a))
+        inp, X, _, res = row_to_objects(r)
+        pdf_download(inp, X, res, aid, key_prefix="dp_panel_pdf", primary=False)
 
-        with st.spinner("🤖 Memproses analisis menggunakan CatBoost..."):
-            score_start = time.perf_counter()
-            X, detail = build_scores(inp)
-            score_processing_seconds = time.perf_counter() - score_start
+        with st.popover("Hapus pengajuan…", use_container_width=True):
+            st.markdown(f"Hapus pengajuan **{esc(r['nama'])}** secara permanen dari database?")
+            st.button("Ya, hapus permanen", type="primary", key=f"dp_del_{aid}", use_container_width=True,
+                      on_click=_delete_submission, args=(aid,))
 
-            model_start = time.perf_counter()
-            res = predict(X)
-            model_processing_seconds = time.perf_counter() - model_start
 
-            aid, timing_result = save_analysis(
-                inp,
-                X,
-                detail,
-                res,
-                timing={
-                    "analysis_started_at": analysis_started_at,
-                    "score_processing_seconds": score_processing_seconds,
-                    "model_processing_seconds": model_processing_seconds,
-                    "_total_start_counter": total_start_counter,
-                },
-            )
+def page_model():
+    modern_header(
+        "Tentang model",
+        f"CatBoost menilai empat skor komposit dan memberi rekomendasi Layak bila probabilitasnya "
+        f"≥ {threshold():.2f}. Rekomendasi ini pendukung keputusan, bukan pengganti verifikasi petugas.",
+    )
+    t1, t2, t3, t4 = st.tabs(["Cara kerja", "Aturan skor", "Evaluasi", "Batasan"])
 
-        # Metadata waktu dimasukkan ke hasil agar langsung terlihat di web.
-        res.update(timing_result)
-        st.session_state["last"] = {"aid": aid, "inp": inp, "X": X, "detail": detail, "res": res}
-        st.success(
-            "✅ Analisis berhasil disimpan! "
-            f"Total proses: {format_processing_duration(res['total_processing_seconds'])}."
+    with t1:
+        steps = [
+            ("Petugas mengisi form", "Identitas dan 21 pertanyaan sosial-ekonomi."),
+            ("Validasi", "Semua isian wajib, NIK 16 digit, dan aturan kendaraan diperiksa."),
+            ("Jawaban jadi nilai 0–1", "18 jawaban dipetakan; nilai 1 berarti paling rentan."),
+            ("Empat skor komposit", "Rata-rata nilai per kelompok: Hunian, Kemampuan Dasar, Aset Kendaraan, Pendidikan & Pekerjaan."),
+            ("Prediksi CatBoost", "Model menghasilkan probabilitas Layak dan Tidak Layak."),
+            ("Keputusan & penjelasan", f"Probabilitas dibandingkan dengan batas {threshold():.2f}; SHAP menjelaskan pengaruh tiap skor; hasil disimpan ke Excel."),
+        ]
+        c1, c2 = st.columns(2, gap="large")
+        for i, (t, d) in enumerate(steps, 1):
+            (c1 if i <= 3 else c2).markdown(f"**{i}. {t}**  \n{d}")
+
+    with t2:
+        rows = []
+        for sf, comps in SCORE_COMPONENTS.items():
+            for name, _, rule in comps:
+                rows.append({
+                    "Skor": SCORE_TITLES[sf],
+                    "Pertanyaan": FORM_DISPLAY_NAMES.get(name, name),
+                    "Nilai (0 = mampu, 1 = rentan)": rule,
+                })
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=680)
+        st.caption("Skor komposit = rata-rata nilai komponen × 100.")
+
+    with t3:
+        mm = metrics_load()
+        cm = confusion_load()
+        c1, c2 = st.columns(2, gap="large")
+        with c1.container(border=True):
+            st.markdown("**Metrik data uji**" + (f" ({cm['total']} pemohon)" if cm else ""))
+            st.dataframe(pd.DataFrame([
+                {"Metrik": "Akurasi", "Nilai": f"{mm['accuracy'] * 100:.2f}%"},
+                {"Metrik": "F1 Tidak Layak", "Nilai": f"{mm['f1_tidak']:.4f}"},
+                {"Metrik": "ROC-AUC", "Nilai": f"{mm['roc_auc']:.4f}"},
+            ]), hide_index=True, use_container_width=True)
+            tambahan = []
+            for label, key in [
+                ("K-Fold Accuracy", "kfold_accuracy"), ("K-Fold F1 Tidak Layak", "kfold_f1_tidak"),
+                ("K-Fold ROC-AUC", "kfold_roc_auc"), ("Multi-RS Accuracy", "multi_accuracy"),
+                ("Multi-RS F1 Tidak Layak", "multi_f1_tidak"), ("Multi-RS ROC-AUC", "multi_roc_auc"),
+            ]:
+                val = mm.get(key)
+                if val is not None and not pd.isna(val):
+                    tambahan.append({"Pengujian": label, "Nilai": f"{float(val):.4f}"})
+            if tambahan:
+                st.markdown("**Pengujian tambahan**")
+                st.dataframe(pd.DataFrame(tambahan), hide_index=True, use_container_width=True)
+            st.caption(f"Sumber: {mm.get('source', '-')}")
+        with c2.container(border=True):
+            st.markdown("**Prediksi vs kenyataan**")
+            if cm:
+                st.markdown(f"""
+                <div class="sk-cm">
+                    <span></span><span class="sk-muted" style="text-align:center">Diprediksi Tidak Layak</span><span class="sk-muted" style="text-align:center">Diprediksi Layak</span>
+                    <span class="sk-muted" style="align-self:center">Aslinya Tidak Layak</span>
+                    <div class="good"><b>{cm['tn']}</b><br>benar</div>
+                    <div class="fp"><b>{cm['fp']}</b><br>lolos keliru</div>
+                    <span class="sk-muted" style="align-self:center">Aslinya Layak</span>
+                    <div class="fn"><b>{cm['fn']}</b><br>tertolak keliru</div>
+                    <div class="good"><b>{cm['tp']}</b><br>benar</div>
+                </div>
+                """, unsafe_allow_html=True)
+            else:
+                st.caption("File evaluasi belum tersedia. Jalankan evaluasi_validasi_model.py.")
+
+    with t4:
+        st.markdown(
+            f"- Hasil di dekat batas {threshold():.2f} paling tidak pasti dan sebaiknya diverifikasi di lapangan.\n"
+            "- Penghasilan, penghasilan untuk makan, dan penerima beasiswa dicatat tetapi tidak dinilai model.\n"
+            "- Surat yang dihasilkan adalah draft dan baru sah setelah ditandatangani pejabat berwenang.\n"
+            "- Model mencerminkan pola data latih; perubahan kondisi di lapangan perlu dievaluasi ulang secara berkala."
         )
 
-    if "last" in st.session_state:
-        x = st.session_state["last"]
-        full_detail(x["inp"], x["X"], x["detail"], x["res"], x["aid"])
-
-def page_riwayat():
-    modern_header("Riwayat Analisis", "Cari dan tinjau hasil analisis pemohon sebelumnya.")
-    analysis_list(read_db(), "riwayat", filters=True)
-
-def page_detail():
-    modern_header("Detail Database", "Seluruh data analisis yang tersimpan dalam sistem.")
-    analysis_list(read_db(), "detail", filters=False)
-
-def page_ringkasan():
-    modern_header("Ringkasan Model", "Struktur skor, hasil training/pengujian, dan penjelasan singkat performa model.")
-
-    with st.container(border=True):
-        st.markdown("""
-        ### 🧠 Sistem Rekomendasi Kelayakan SKTM
-
-        **Algoritma Utama:** CatBoostClassifier  
-        **Input Model:** 4 skor komposit  
-        **Target Klasifikasi:** Layak / Tidak Layak  
-        **Sifat:** Pendukung keputusan (*Decision Support*). Hasil akhir tetap berada pada keputusan verifikator lapangan.
-        """)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    render_model_process_flow()
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    render_struktur_skor()
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown("""
-    <div class="section-header">
-        <span class="icon">📊</span>
-        <span>Hasil Training dan Pengujian Model</span>
-        <span class="line"></span>
-    </div>
-    """, unsafe_allow_html=True)
-
-    mm = metrics_load()
-    c1, c2, c3 = st.columns(3)
-    c1.metric("🎯 Accuracy", f"{mm['accuracy'] * 100:.1f}%")
-    c2.metric("📈 F1 Tidak Layak", f"{mm['f1_tidak']:.2f}")
-    c3.metric("📉 ROC-AUC", f"{mm['roc_auc']:.2f}")
-
-    metric_rows = [
-        {"Metrik": "Accuracy", "Nilai": f"{mm['accuracy'] * 100:.2f}%", "Penjelasan": metric_explanation("Accuracy", mm["accuracy"])},
-        {"Metrik": "F1 Tidak Layak", "Nilai": f"{mm['f1_tidak']:.4f}", "Penjelasan": metric_explanation("F1 Tidak Layak", mm["f1_tidak"])},
-        {"Metrik": "ROC-AUC", "Nilai": f"{mm['roc_auc']:.4f}", "Penjelasan": metric_explanation("ROC-AUC", mm["roc_auc"])},
-    ]
-    st.dataframe(pd.DataFrame(metric_rows), use_container_width=True, hide_index=True)
-
-    tambahan = []
-    for label, key in [
-        ("K-Fold Accuracy", "kfold_accuracy"),
-        ("K-Fold F1 Tidak Layak", "kfold_f1_tidak"),
-        ("K-Fold ROC-AUC", "kfold_roc_auc"),
-        ("Multi-RS Accuracy", "multi_accuracy"),
-        ("Multi-RS F1 Tidak Layak", "multi_f1_tidak"),
-        ("Multi-RS ROC-AUC", "multi_roc_auc"),
-    ]:
-        val = mm.get(key)
-        if val is not None and not pd.isna(val):
-            tambahan.append({"Pengujian": label, "Nilai": f"{float(val):.4f}"})
-
-    if tambahan:
-        st.markdown("#### Ringkasan Tambahan Pengujian")
-        st.dataframe(pd.DataFrame(tambahan), use_container_width=True, hide_index=True)
-
-    st.markdown("""
-    <div class="section-header">
-        <span class="icon">✅</span>
-        <span>Kenapa Hasil Ini Bagus?</span>
-        <span class="line"></span>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown(f"""
-    <div class="modern-card">
-        <b>Accuracy</b> sebesar <b>{mm['accuracy'] * 100:.2f}%</b> menunjukkan bahwa mayoritas prediksi model sudah benar secara keseluruhan.<br><br>
-        <b>ROC-AUC</b> sebesar <b>{mm['roc_auc']:.4f}</b> menunjukkan kemampuan model membedakan pemohon Layak dan Tidak Layak tergolong baik.<br><br>
-        <b>F1 Tidak Layak</b> sebesar <b>{mm['f1_tidak']:.4f}</b> dipakai untuk melihat performa pada kelas Tidak Layak. Nilai ini penting karena kelas Tidak Layak biasanya lebih sulit dikenali.<br><br>
-        Kesimpulannya, model cukup kuat digunakan sebagai <b>sistem rekomendasi pendukung keputusan</b>, tetapi keputusan akhir tetap perlu verifikasi petugas.
-    </div>
-    """, unsafe_allow_html=True)
 
 def sidebar() -> str:
+    st.session_state.setdefault("nav", "Dashboard")
     with st.sidebar:
-        is_dark = st.session_state.theme == "dark"
-        icon = "🌙" if is_dark else "☀️"
-        label = "Dark Mode" if is_dark else "Light Mode"
-
         st.markdown("""
-        <div style="text-align: center; margin-bottom: 20px;">
-            <div style="font-size: 2.5rem; margin-bottom: 8px;">📋</div>
-            <div style="font-size: 1.3rem; font-weight: 700; color: var(--text);">SKTM Cerdas</div>
-            <div style="font-size: 0.8rem; color: var(--muted); margin-top: 4px;">CatBoost · 4 Skor Komposit</div>
+        <div style="display:flex;align-items:center;gap:10px;padding:4px 4px 14px;">
+            <div class="sk-brand-logo">S</div>
+            <div><div style="font-weight:700;font-size:1.05rem;">SKTM Cerdas</div>
+            <div class="sk-muted" style="font-size:.8rem;">Rekomendasi kelayakan</div></div>
         </div>
         """, unsafe_allow_html=True)
-
-        # Theme toggle
-        if st.button(f"{icon} {label}", use_container_width=True):
-            toggle_theme()
-            st.rerun()
-
+        st.button("Pengajuan baru", type="primary", use_container_width=True,
+                  on_click=go, args=("Pengajuan Baru",), icon=":material/add:")
+        page = st.radio(
+            "Menu", PAGES, key="nav", label_visibility="collapsed",
+            format_func=lambda p: f"{PAGE_ICONS[p]} {p}",
+        )
+        if page == "Pengajuan Baru" and not st.session_state.get("show_result"):
+            st.divider()
+            form_progress_sidebar()
         st.divider()
+        st.toggle("Mode gelap", key="dark_mode", help="Ganti tampilan terang/gelap.")
+        st.caption(f"Model CatBoost · 4 skor komposit  \nBatas Layak {threshold():.2f}")
+    return page
 
-        pages = {
-            "📊 Dashboard": "Dashboard",
-            "📝 Analisis Pemohon": "Analisis Pemohon", 
-            "📚 Riwayat Analisis": "Riwayat Analisis",
-            "🗄️ Detail Database": "Detail Database",
-            "🧠 Ringkasan Model": "Ringkasan Model"
-        }
-
-        sel = st.radio("Navigasi Menu", list(pages.keys()), label_visibility="collapsed")
-        return pages[sel]
 
 def main():
     init_db()
     page = sidebar()
+    if page == "Dashboard":
+        page_dashboard()
+    elif page == "Pengajuan Baru":
+        page_pengajuan()
+    elif page == "Data Pengajuan":
+        page_data_pengajuan()
+    elif page == "Tentang Model":
+        page_model()
 
-    if page == "Dashboard": page_dashboard()
-    elif page == "Analisis Pemohon": page_analisis()
-    elif page == "Riwayat Analisis": page_riwayat()
-    elif page == "Detail Database": page_detail()
-    elif page == "Ringkasan Model": page_ringkasan()
 
 if __name__ == "__main__":
     main()
